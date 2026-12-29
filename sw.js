@@ -3,13 +3,13 @@
    – тяжёлое и редко меняющееся (data/, fonts/, vendor/, icons/): из памяти, в сеть – только в первый раз.
      ПОСЛЕ ЗАМЕНЫ ФАЙЛОВ В ЭТИХ ПАПКАХ ПОМЕНЯЙ VERSION – иначе на устройствах останутся старые;
    – плитки и шрифты подложки (tiles.openfreemap.org): из памяти, не больше MAX_TILES последних. */
-const VERSION = '1';
+const VERSION = '2';
 const APP = 'rome-map-app-' + VERSION, TILES = 'rome-map-tiles-1', MAX_TILES = 600;
-const CORE = ['./', 'app.css', 'app.js', 'map_base.js', 'addresses.js', 'hint.js', 'manifest.webmanifest', 'fonts/fonts.css', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
+const CORE = ['./', 'app.css', 'app.js', 'map_base.js', 'addresses.js', 'hint.js', 'sync.js', 'manifest.webmanifest', 'fonts/fonts.css', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
   'data/transit.js', 'data/zones_geo.json', 'data/municipi.json', 'data/hints.json', 'icons/icon-192.png'];
 
 // Запас на случай без сети: адреса Рима, остановки и буквы. Не скачались – не беда, возьмутся при первом обращении
-const EXTRA = ['data/addresses.json.gz', 'data/bus_stops.json', 'fonts/fira-sans-400-latin.woff2', 'fonts/fira-sans-600-latin.woff2', 'fonts/fira-sans-400-cyrillic.woff2', 'fonts/fira-sans-600-cyrillic.woff2', 'icons/apple-touch-icon.png'];
+const EXTRA = ['data/addresses.json.gz', 'data/bus_stops.json', 'fonts/fira-sans-400-latin.woff2', 'fonts/fira-sans-600-latin.woff2', 'fonts/fira-sans-400-cyrillic.woff2', 'fonts/fira-sans-600-cyrillic.woff2', 'icons/apple-touch-icon.png', 'vendor/qrcode.js'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => Promise.all([c.addAll(CORE), c.addAll(EXTRA).catch(() => {})])).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()

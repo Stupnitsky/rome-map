@@ -1,13 +1,19 @@
 /* Rome map – карта Рима для телефона и планшета: свои метки, поиск адреса, транспорт, районы.
    Основа карты – map_base.js, адреса – addresses.js, сведения о районе – hint.js.
-   Метки лежат в памяти браузера на устройстве (localStorage «rome-map-places»); между устройствами переносятся ссылкой или файлом.
+   Метки лежат в памяти браузера на устройстве (localStorage «rome-map-places»); между устройствами переносятся ссылкой или файлом,
+   а с включённым общим списком сверяются сами через файл в закрытом хранилище на GitHub (sync.js).
    У каждой метки есть id и время правки, удалённые помечаются, а не стираются: так списки двух устройств складываются без потерь. */
 (() => {
   'use strict';
   const $ = s => document.querySelector(s), msg = $('#msg');
   // Не вышло начать: объясняем и даём кнопку, а не оставляем «Карта загружается…» навсегда
   const fail = text => { const t = document.createElement('span'), b = document.createElement('button'); t.textContent = text; b.type = 'button'; b.textContent = 'Обновить'; b.onclick = () => location.reload(); msg.hidden = false; msg.replaceChildren(t, b); };
-  if (!window.maplibregl || !window.RomeMap || !RomeMap.addresses || !RomeMap.hint || !window.LINES || !window.STATIONS) return fail('Карта загрузилась не полностью. Проверь интернет и обнови страницу.');
+  if (!window.maplibregl || !window.RomeMap || !RomeMap.addresses || !RomeMap.hint || !RomeMap.cloud || !window.LINES || !window.STATIONS) {
+    // Часть файлов не дошла или пришла в прежней версии (страница обновилась наполовину). Один раз пробуем заново сами, потом говорим
+    try { if (!sessionStorage.getItem('rome-map-retry')) { sessionStorage.setItem('rome-map-retry', '1'); return void setTimeout(() => location.reload(), 700); } } catch {}
+    return fail('Карта загрузилась не полностью. Проверь интернет и обнови страницу.');
+  }
+  try { sessionStorage.removeItem('rome-map-retry'); } catch {}
   const { FC, point, plain, PLACE } = RomeMap, A = RomeMap.addresses;
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches || new URLSearchParams(location.search).has('calm'), wide = matchMedia('(min-width: 700px)');
   const ROME = [[12.36, 41.79], [12.64, 41.99]], INK = '#1f2120';
@@ -32,6 +38,11 @@
     chevron: '<path d="M7.500 4.500 13 10l-5.500 5.500"/>',
     download: '<path d="M10 3v9.500M6.500 9 10 12.500 13.500 9M4 16.500h12"/>',
     upload: '<path d="M10 13V3.500M6.500 7 10 3.500 13.500 7M4 16.500h12"/>',
+    sync: '<path d="M3.5 9.5a6.5 6.5 0 0 1 11.6-3.5M16.5 10.5a6.5 6.5 0 0 1-11.6 3.5"/><path d="M15.5 2.5V6H12M4.5 17.5V14H8"/>',
+    qr: '<path d="M3 3h5.5v5.5H3zM11.5 3H17v5.5h-5.5zM3 11.5h5.5V17H3z"/><path d="M11.5 11.5h2v2h-2zM15.5 15.5H17V17h-1.5zM16 11.5h1M11.5 16v1"/>',
+    copy: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M4.5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v.5"/>',
+    paste: '<rect x="4.5" y="4" width="11" height="13.5" rx="2"/><path d="M7.5 4.5V3.2a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.3z"/>',
+    off: '<circle cx="10" cy="10" r="7.5"/><path d="M4.7 4.7l10.6 10.6"/>',
   };
   const tpl = document.createElement('template');
   const icon = (name, size = 20) => { tpl.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`; return tpl.content.firstChild; };
@@ -50,17 +61,19 @@
   // ---- метки
   const KEY = 'rome-map-places', HALF_YEAR = 180 * 864e5;
   let places = mem.get(KEY, []); if (!Array.isArray(places)) places = [];
-  places = places.filter(p => p && typeof p.id === 'string' && Number.isFinite(p.lat) && Number.isFinite(p.lng) && !(p.deleted && Date.now() - p.updated > HALF_YEAR));
+  const alive = p => !(p.deleted && Date.now() - p.updated > HALF_YEAR); // удалённую метку помним полгода, потом её забывают все устройства
+  places = places.filter(p => p && typeof p.id === 'string' && Number.isFinite(p.lat) && Number.isFinite(p.lng) && alive(p));
   const live = () => places.filter(p => !p.deleted);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const stamp = p => Math.max(Date.now(), (+p.updated || 0) + 1); // время правки: всегда позже прежнего, даже если часы этого устройства отстают от часов другого
   const meters = (a, b) => { const r = Math.PI / 180; return 6371000 * Math.hypot((b[0] - a[0]) * r * Math.cos((a[1] + b[1]) / 2 * r), (b[1] - a[1]) * r); };
   const savedAt = ll => live().find(p => meters([p.lng, p.lat], ll) < 3) || null;
   let durable = false;
-  function keep() { // записать метки и перерисовать всё, что от них зависит
+  function keep(mine = true) { // записать метки и перерисовать всё, что от них зависит; mine – правка сделана здесь, её надо отнести в общий список
     const ok = mem.set(KEY, places);
     if (ok && !durable && places.length) { durable = true; navigator.storage?.persist?.().catch(() => {}); } // просим браузер не стирать метки при нехватке места
     if (!ok) say('Метки не записались: браузер не даёт хранить данные. Так бывает в частном режиме.', null, 6000);
-    $('#mine-n').textContent = live().length; drawPlaces(); paintChips(); return ok;
+    $('#mine-n').textContent = live().length; drawPlaces(); paintChips(); if (mine) soon(); return ok;
   }
   function addPlace({ ll, name, address = '' }) {
     const now = Date.now(), zone = A.where(ll[0], ll[1]);
@@ -68,9 +81,9 @@
     places.push(p); keep(); navigator.storage?.persist?.().catch(() => {}); return p;
   }
   function removePlace(p) {
-    p.deleted = true; p.updated = Date.now(); keep();
+    p.deleted = true; p.updated = stamp(p); keep();
     if (current?.type === 'place' && current.place === p) shut(); else if (current?.type === 'list') drawList();
-    say('Метка удалена', { text: 'Вернуть', run: () => { delete p.deleted; p.updated = Date.now(); keep(); if (current?.type === 'list') drawList(); } });
+    say('Метка удалена', { text: 'Вернуть', run: () => { delete p.deleted; p.updated = stamp(p); keep(); if (current?.type === 'list') drawList(); } });
   }
 
   // ---- расстояние от меня: по прямой, обновляется вместе с положением
@@ -254,6 +267,7 @@
   }
 
   // Список своих меток
+  const tool = (ic, text, run, cls = '') => { const b = el('button', 'tool' + (cls ? ' ' + cls : '')); b.append(icon(ic), el('span', '', text)); b.onclick = () => run(); return b; };
   let sort = mem.get('rome-map-sort', 'new'), allLink = null;
   function openList() { current = { type: 'list' }; A.street(null); drawPlaces(); paintChips(); drawList(); }
   function drawList() {
@@ -276,17 +290,21 @@
         r.append(pinIcon(p.color, 30), t, icon('chevron', 16)); r.onclick = () => openPlace(p, { zoom: 15.5 }); body.push(r);
       }
     }
-    const tool = (ic, text, run, cls = '') => { const b = el('button', 'tool' + (cls ? ' ' + cls : '')); b.append(icon(ic), el('span', '', text)); b.onclick = run; return b; }, tools = el('div', 'tools');
+    const tools = el('div', 'tools'), shared = tool('sync', st ? 'Общий список включён' : 'Общий список для всех устройств', openShared);
+    if (st) shared.lastChild.append(stateNode('small')); tools.append(shared);
     if (list.length) { tools.append(tool('share', 'Передать на другое устройство', sendAll), tool('download', 'Сохранить список в файл', toFile)); allLink = null; linkOfAll().then(u => { allLink = u; }, console.error); }
     tools.append(tool('upload', 'Загрузить список из файла', () => $('#file').click()));
-    body.push(tools, el('p', 'fine', 'Метки хранятся на этом устройстве, в памяти браузера. На другом телефоне или планшете список свой: перенеси его ссылкой или файлом. Списки складываются, ничего не теряется.'));
+    body.push(tools, el('p', 'fine', st ? 'Метки хранятся на этом устройстве и в общем списке. Что сохраняешь или меняешь здесь, появляется на остальных подключённых устройствах. Без интернета всё работает, сверка пройдёт позже.'
+      : 'Метки хранятся на этом устройстве, в памяти браузера. Чтобы на телефоне, планшете и компьютере список был один, включи общий список. Разово перенести метки можно ссылкой или файлом: списки складываются, ничего не теряется.'));
     // Safari на iPhone и iPad стирает память сайта, если неделю на него не заходить; у страницы на экране «Домой» такого срока нет (webkit.org/tracking-prevention)
-    if (navigator.standalone === false) body.push(el('p', 'fine warn', 'Это Safari: если неделю не открывать карту, он может стереть метки. Добавь карту на экран «Домой» – кнопка «Поделиться», затем «На экран „Домой“» (Share » Add to Home Screen). Там метки не стираются.'));
+    if (navigator.standalone === false) body.push(el('p', 'fine warn', (st ? 'Это Safari: если неделю не открывать карту, он может стереть память сайта. Метки останутся в общем списке, но подключать его придётся заново.' : 'Это Safari: если неделю не открывать карту, он может стереть метки.')
+      + ' Добавь карту на экран «Домой» – кнопка «Поделиться», затем «На экран „Домой“» (Share » Add to Home Screen). Там ничего не стирается.'));
     show({ title: 'Мои места', body, tall: true });
   }
 
   // ---- перенос меток между устройствами: ссылка со всеми метками внутри или файл
-  const pack = list => JSON.stringify({ v: 1, p: list.map(p => [p.id, p.lat, p.lng, p.name, p.color, p.note || '', p.address || '', p.created, p.updated, p.deleted ? 1 : 0]) });
+  const row = p => [p.id, p.lat, p.lng, p.name, p.color, p.note || '', p.address || '', p.created, p.updated, p.deleted ? 1 : 0];
+  const pack = list => JSON.stringify({ v: 1, p: list.map(row) });
   const clean = a => {
     if (!Array.isArray(a)) return null; const [id, lat, lng, name, color, note, address, created, updated, deleted] = a;
     if (typeof id !== 'string' || !/^[a-z0-9]{6,24}$/.test(id) || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
@@ -326,6 +344,165 @@
   }
   $('#file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (f.size > 3e6) return say('Файл слишком большой для списка меток'); bring(await f.text(), 'файла'); };
 
+  // ---- общий список: один файл в закрытом хранилище на GitHub, его читают и пишут все подключённые устройства (sync.js).
+  // У каждого устройства полный список свой; сверка – прочитать файл, сложить со своим и записать, если здесь есть что добавить.
+  // Поэтому без сети всё работает как раньше, а пропавший или испорченный файл восстановит первое же устройство.
+  const SYNC = 'rome-map-sync', cloud = RomeMap.cloud;
+  let st = mem.get(SYNC, null); if (!st || typeof st.t !== 'string' || typeof st.o !== 'string' || typeof st.r !== 'string') st = null; // { o, r – чьё и какое хранилище, t – ключ, sha, etag, mark – что там лежит, at – когда сверено, err }
+  let syncing = false, loud = false, again = false, pending = false, soonT = 0, lastTry = 0, warned = false;
+  // Файл: метка на строку, по порядку id – в истории хранилища видно, что изменилось
+  const canon = list => '{"v":1,"p":[\n' + list.filter(alive).map(row).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(r => JSON.stringify(r)).join(',\n') + '\n]}\n';
+  const print = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193); return s.length + ':' + (h >>> 0).toString(36); }; // отпечаток текста: по нему видно, отличается ли свой список от записанного
+  const readList = text => { // null – файл не читается, его надо записать заново
+    let d; try { d = JSON.parse(text); } catch { return null; }
+    if (Number.isFinite(d?.v) && d.v > 1) throw Object.assign(new Error('список записан более новой версией карты'), { kind: 'old' });
+    return d?.v === 1 && Array.isArray(d.p) ? d.p.slice(0, 5000).map(clean).filter(Boolean).filter(alive) : null;
+  };
+  const beats = (a, b) => a.updated !== b.updated ? a.updated > b.updated : JSON.stringify(row(a)) > JSON.stringify(row(b)); // время правки одно – решает содержимое, чтобы все устройства выбрали одно и то же
+  function mergeIn(list) { // чужие метки – в свои, на месте: открытая карточка держит ссылку на ту же метку. Возвращает, сколько здесь изменилось
+    const mine = new Map(places.map(p => [p.id, p])); let n = 0;
+    for (const p of list) { const m = mine.get(p.id); if (!m) { places.push(p); mine.set(p.id, p); n++; } else if (beats(p, m)) { for (const k of Object.keys(m)) delete m[k]; Object.assign(m, p); n++; } }
+    return n;
+  }
+  function redrawOpen() { // после сверки открытая карточка и список показывают уже сложенное
+    if (current?.type === 'place') { if (current.place.deleted) { shut(); say('Эту метку удалили на другом устройстве'); } else drawPlace(); }
+    else if (current?.type === 'list') drawList();
+  }
+  const WHY = {
+    net: 'Нет связи с хранилищем. Изменения уйдут, когда появится интернет.',
+    key: 'Ключ перестал работать: его удалили на GitHub или у него вышел срок. Нужен новый код.',
+    gone: 'Хранилище не найдено, или у ключа больше нет к нему доступа. Нужен новый код.',
+    right: 'У ключа нет права записи в хранилище. Нужен новый код.',
+    limit: 'GitHub просит подождать: слишком много обращений. Сверю позже.',
+    server: 'GitHub сейчас не отвечает. Сверю позже.',
+    old: 'Список записан более новой версией карты. Обнови страницу.',
+    other: 'Сверить не получилось. Попробую ещё раз позже.',
+  };
+  const stuck = () => !!st && ['key', 'gone', 'right', 'old'].includes(st.err); // само не пройдёт: нужен новый код или обновление страницы
+  const when = t => { const d = new Date(t), hm = d.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? 'сегодня в ' + hm : d.toLocaleDateString('ru', { day: 'numeric', month: 'long' }) + ' в ' + hm; };
+  const syncLine = () => !st ? '' : syncing && loud ? 'Сверяю…' : st.err ? WHY[st.err] || WHY.other : st.at ? 'Сверено ' + when(st.at) : 'Ещё не сверено';
+  const stateNode = tag => { const n = el(tag, 'sync-state', syncLine()); n.classList.toggle('bad', stuck()); return n; }; // красным – только то, что само не пройдёт
+  const paintSync = () => document.querySelectorAll('.sync-state').forEach(n => { n.textContent = syncLine(); n.classList.toggle('bad', stuck() && !(syncing && loud)); });
+  const saveSync = () => { if (st) mem.set(SYNC, st); else try { localStorage.removeItem(SYNC); } catch {} paintSync(); };
+  async function sync(show = false) {
+    if (!st) return false; if (syncing) { again = true; return false; }
+    const me = st; let ok = false; syncing = true; loud = show; pending = false; lastTry = Date.now(); clearTimeout(soonT); paintSync();
+    try {
+      for (let turn = 0; ; turn++) {
+        const got = await cloud.read(me);
+        if (got.none) { me.sha = me.etag = null; me.mark = ''; }
+        else if (!got.same) {
+          const list = readList(got.text); if (!list) console.warn('Файл общего списка не читается – записываю его заново');
+          me.sha = got.sha; me.etag = got.etag; me.mark = list ? print(canon(list)) : '';
+          if (st === me && list && mergeIn(list)) { keep(false); redrawOpen(); }
+        }
+        if (st !== me) break; // пока сверяли, устройство отключили или подключили к другому списку
+        const text = canon(places); if (print(text) === me.mark) { ok = true; break; } // добавить нечего
+        const put = await cloud.write(me, text, 'Rome map: меток ' + live().length);
+        if (!put.conflict) { me.sha = put.sha; me.etag = '"' + put.sha + '"'; me.mark = print(text); ok = true; break; }
+        if (turn >= 3) throw Object.assign(new Error('запись в хранилище не проходит'), { kind: 'server' });
+        me.etag = null; await new Promise(r => setTimeout(r, 400 * (turn + 1))); // другое устройство записало раньше: читаем заново, складываем, пишем ещё раз
+      }
+      if (ok) { me.at = Date.now(); me.err = null; }
+    } catch (e) { me.err = e.kind || 'other'; if (!e.kind) console.error(e); }
+    syncing = false; loud = false; ok = ok && st === me;
+    if (st === me) { saveSync(); if (again) soon(300); } else paintSync();
+    again = false;
+    if (st === me && current?.type === 'shared' && current.view === 'state' && current.stuck !== stuck()) drawShared(null, false); // кнопка «Ввести новый код» появляется и уходит вместе с причиной
+    if (!ok && st === me && stuck() && !warned) { warned = true; say('Общий список не сверяется. Открой «Мои места» » «Общий список».', { text: 'Открыть', run: () => openShared() }, 9000); }
+    return ok;
+  }
+  // Когда сверять: вскоре после своей правки, при возвращении на страницу, раз в минуту, пока она открыта, и когда вернулась сеть
+  function soon(ms = 2500) { if (!st) return; pending = true; clearTimeout(soonT); soonT = setTimeout(() => { if (!stuck()) sync(); }, ms); }
+  const due = gap => !!st && !stuck() && Date.now() - lastTry > (st.err === 'limit' ? 6e5 : gap); // GitHub попросил подождать – ждём десять минут
+  setInterval(() => { if (!document.hidden && navigator.onLine !== false && due(55000)) sync(); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { if (pending && due(0)) sync(); } else if (due(15000)) sync(); });
+  addEventListener('online', () => { if (due(0)) soon(800); });
+  // Та же карта во второй вкладке этого браузера: что записали там, подхватываем здесь – иначе вкладки затирали бы записи друг друга
+  addEventListener('storage', e => {
+    if (e.storageArea !== localStorage) return;
+    if (e.key === KEY) { const list = mem.get(KEY, []); if (Array.isArray(list) && mergeIn(list.map(p => p && typeof p === 'object' ? clean(row(p)) : null).filter(Boolean).filter(alive))) { keep(false); redrawOpen(); } }
+    if (e.key !== SYNC) return;
+    let next = mem.get(SYNC, null); if (!next || typeof next.t !== 'string' || typeof next.o !== 'string' || typeof next.r !== 'string') next = null;
+    if (!next === !st && (!st || (next.o === st.o && next.r === st.r && next.t === st.t))) return; // подключение то же – своё знание о файле у каждой вкладки своё
+    st = next; warned = false; clearTimeout(soonT); paintSync(); if (st) soon(800); // там подключили, отключили или ввели новый код
+    if (current?.type === 'list') drawList(); else if (current?.type === 'shared') openShared();
+  });
+
+  // Код общего списка: «владелец/хранилище:ключ», ссылка с #join=… или сам ключ GitHub (тогда хранилище – rome-map-places у владельца ключа)
+  const readCode = text => {
+    const t = String(text || '').trim(), m = t.match(/(?:^|join=)([\w.-]{1,40})\/([\w.-]{1,100}):([\w-]{20,255})$/);
+    return m ? { o: m[1], r: m[2], t: m[3] } : /^(github_pat_|gh[a-z]_)[\w-]{20,255}$/.test(t) ? { t } : null;
+  };
+  const joinLink = () => location.origin + location.pathname + '#join=' + st.o + '/' + st.r + ':' + st.t;
+  const NO_JOIN = {
+    net: 'Нет связи с GitHub. Проверь интернет и попробуй ещё раз.',
+    key: 'Ключ не подошёл: GitHub его не узнаёт. Проверь, что код скопирован целиком.',
+    gone: 'Ключ рабочий, но хранилище ему не видно. При создании ключа в Repository access нужно выбрать Only select repositories и отметить rome-map-places.',
+    right: 'Ключ видит хранилище, но не может в него писать. Нужен ключ с правом Contents: Read and write.',
+    old: 'Список записан более новой версией карты. Обнови страницу и попробуй ещё раз.',
+    other: 'GitHub сейчас не отвечает. Попробуй через несколько минут.',
+  };
+  async function connect(c, btn, err) {
+    const label = btn.textContent; btn.disabled = true; btn.textContent = 'Подключаю…'; err.hidden = true;
+    const prev = st; let why = null; warned = true; // пока подключаемся, о неудаче говорит сама карточка
+    try {
+      const next = { o: c.o || await cloud.who(c.t), r: c.r || cloud.REPO, t: c.t, sha: null, etag: null, mark: null, at: 0, err: null };
+      while (syncing) await new Promise(r => setTimeout(r, 120)); // идущая сверка прежнего списка пусть закончится
+      clearTimeout(soonT); st = next; if (!await sync(true)) why = next.err || 'other';
+    } catch (e) { why = e.kind || 'other'; if (!e.kind) console.error(e); }
+    warned = false;
+    if (why) { st = prev; saveSync(); btn.disabled = false; btn.textContent = label; err.textContent = NO_JOIN[why] || NO_JOIN.other; err.hidden = false; return; }
+    say('Общий список включён. Меток в нём: ' + live().length); if (current?.type === 'shared') openShared();
+  }
+  function unlink() {
+    const old = st; st = null; warned = false; clearTimeout(soonT); saveSync(); openList();
+    say('Общий список на этом устройстве отключён. Метки остались здесь.', { text: 'Вернуть', run: () => { st = old; saveSync(); sync(); if (current?.type === 'list') drawList(); } }, 9000);
+  }
+  // Карточка общего списка. c – код из ссылки или QR-кода: подключаем только после согласия, чужая ссылка не должна сама увести метки в чужое хранилище
+  function openShared(c = null, form = false) { current = { type: 'shared', view: c ? 'join' : st && !form ? 'state' : 'form' }; A.street(null); drawPlaces(); paintChips(); drawShared(c, form); }
+  function drawShared(c, form) {
+    const body = [], err = el('p', 'fine bad'), tools = el('div', 'tools'); err.hidden = true; err.setAttribute('role', 'alert');
+    if (c) {
+      const yes = el('button', 'tool main', 'Подключить'), no = el('button', 'tool plain', 'Не надо'), n = live().length; tools.append(yes, no);
+      body.push(el('p', 'sub', `Подключить это устройство к общему списку меток${c.o ? ' ' + c.o + '/' + c.r : ''}?`), el('p', 'sub', n ? `Меток на этом устройстве: ${n}. Они добавятся в общий список, а метки из списка появятся здесь.` : 'Метки из списка появятся здесь.'));
+      if (st) body.push(el('p', 'fine warn', `Сейчас устройство подключено к списку ${st.o}/${st.r}. Оно переключится на новый.`));
+      body.push(err, tools); yes.onclick = () => connect(c, yes, err); no.onclick = shut;
+    } else if (st && !form) {
+      tools.append(tool('qr', 'Подключить другое устройство', openPair), tool('sync', 'Сверить сейчас', async () => { if (await sync(true)) say('Сверено. Меток в списке: ' + live().length); else if (st?.err) say(WHY[st.err] || WHY.other, null, 6000); }));
+      current.stuck = stuck(); if (current.stuck && st.err !== 'old') tools.append(tool('paste', 'Ввести новый код', () => openShared(null, true)));
+      tools.append(tool('off', 'Отключить на этом устройстве', unlink, 'plain'));
+      body.push(el('p', 'sub', 'Метки на этом и на остальных подключённых устройствах – один список. Что сохраняешь или меняешь здесь, появляется там, и наоборот.'), stateNode('p'), tools);
+      if (navigator.standalone === false) body.push(el('p', 'fine warn', 'Это Safari. Карта на экране «Домой» подключается отдельно: нажми «Подключить другое устройство», скопируй код, открой карту с экрана «Домой» и вставь код там в «Общий список».'));
+      body.push(el('p', 'fine', `Хранилище – закрытый репозиторий ${st.o}/${st.r} на GitHub. Каждая правка остаётся в его истории: случайно удалённое можно вернуть.`));
+    } else {
+      const f = el('form', 'join'), field = el('label', 'field'), input = el('input'), go = el('button', 'tool main', 'Подключить');
+      input.type = 'text'; input.name = 'code'; input.placeholder = 'Вставь код'; for (const [k, v] of [['autocomplete', 'off'], ['autocorrect', 'off'], ['autocapitalize', 'off'], ['spellcheck', 'false'], ['aria-label', 'Код общего списка']]) input.setAttribute(k, v);
+      go.type = 'submit'; field.append(el('span', '', 'Код общего списка'), input); tools.append(go);
+      if (navigator.clipboard?.readText) tools.append(tool('paste', 'Вставить из буфера', async () => { try { input.value = (await navigator.clipboard.readText()).trim(); } catch { say('Браузер не дал прочитать буфер. Нажми на поле и вставь код сам.', null, 6000); } }));
+      f.append(field, err, tools);
+      f.onsubmit = e => { e.preventDefault(); const code = readCode(input.value); if (code) return connect(code, go, err); err.textContent = 'Это не похоже на код общего списка. Код – это ссылка с «#join=» или ключ, который начинается с github_pat_.'; err.hidden = false; };
+      const first = el('details', 'first'), steps = el('ol'), li = el('li'), a = el('a', 'link', 'страницу ключа на GitHub');
+      a.href = 'https://github.com/settings/personal-access-tokens/new?name=Rome+map&description=Shared+list+of+places+for+Rome+map&expires_in=none&contents=write'; a.target = '_blank'; a.rel = 'noopener';
+      li.append('Открой ', a, ' – нужное там уже заполнено.');
+      steps.append(li, el('li', '', `В разделе Repository access выбери Only select repositories и отметь ${cloud.REPO}.`), el('li', '', 'Внизу нажми Generate token, скопируй ключ – он начинается с github_pat_ – и вставь его в поле выше.'));
+      first.append(el('summary', '', 'Включаю впервые'), el('p', 'fine', `Общий список хранится в закрытом репозитории ${cloud.REPO} на GitHub. Чтобы карта могла его читать и писать, нужен ключ – его делают один раз, на любом устройстве.`), steps,
+        el('p', 'fine', 'Ключ даёт доступ только к этому репозиторию. Удалить его можно в любой момент: GitHub » Settings » Developer settings » Personal access tokens » Fine-grained tokens.'));
+      body.push(el('p', 'sub', 'Один список меток на телефоне, планшете и компьютере: сохраняешь место на одном устройстве – оно появляется на остальных.'), f,
+        el('p', 'fine', 'Код показывает устройство, где общий список уже включён: «Мои места» » «Общий список» » «Подключить другое устройство». Там же QR-код – его достаточно снять камерой.'), first);
+    }
+    show({ title: 'Общий список', body, tall: !c && (!st || form) });
+  }
+  // Подключить ещё одно устройство: QR-код и код текстом
+  async function openPair() {
+    if (!st) return; const cur = current = { type: 'pair' }, link = joinLink(), box = el('div', 'qr'), tools = el('div', 'tools'); A.street(null); drawPlaces(); paintChips();
+    tools.append(tool('copy', 'Скопировать код', async () => { try { await navigator.clipboard.writeText(link); say('Код скопирован'); } catch { window.prompt('Скопируй код', link); } }), tool('sync', 'Назад к общему списку', openShared, 'plain'));
+    show({ title: 'Подключить устройство', tall: true, body: [el('p', 'sub', 'Наведи камеру телефона или планшета на этот код и открой ссылку: карта там сама предложит подключиться.'), box, tools,
+      el('p', 'fine', 'Карта, добавленная на экран «Домой» на iPhone или iPad, хранит всё отдельно от Safari. Чтобы подключить её, скопируй код здесь, перешли его себе на то устройство и вставь там: «Мои места» » «Общий список».'),
+      el('p', 'fine warn', 'Код открывает доступ к списку меток. Не показывай и не пересылай его посторонним.')] });
+    try { const svg = await cloud.qr(link); if (current === cur) box.append(svg); } catch (e) { console.error(e); if (current === cur) box.append(el('p', 'wait', 'QR-код не нарисовался. Скопируй код и перешли его на другое устройство.')); }
+  }
+
   // ---- правка метки
   const editor = $('#editor'), form = $('#editor-form'); let editing = null;
   $('#editor-colors').append(...Object.keys(PLACE).map(c => { const l = el('label'), i = el('input'), dot = el('i'); i.type = 'radio'; i.name = 'color'; i.value = c; i.setAttribute('aria-label', COLOR_NAME[c]); l.style.setProperty('--c', PLACE[c][0]); l.append(i, dot); return l; }));
@@ -336,7 +513,7 @@
   function closeEditor() { if (editor.hidden) return; editor.hidden = true; editing = null; document.activeElement?.blur?.(); layer(); }
   form.addEventListener('submit', e => {
     e.preventDefault(); const p = editing; if (!p) return;
-    p.name = form.elements.name.value.trim().slice(0, 80) || p.name; p.note = form.elements.note.value.trim().slice(0, 500); p.color = form.elements.color.value || 'red'; p.updated = Date.now();
+    p.name = form.elements.name.value.trim().slice(0, 80) || p.name; p.note = form.elements.note.value.trim().slice(0, 500); p.color = form.elements.color.value || 'red'; p.updated = stamp(p);
     keep(); closeEditor(); if (current?.type === 'place' && current.place === p) drawPlace();
   });
   $('#editor-cancel').onclick = closeEditor;
@@ -451,11 +628,16 @@
   }
   document.addEventListener('pointerdown', e => { if (searching && !$('#search').contains(e.target)) { endSearch(); if ($('#map').contains(e.target)) skip = Date.now(); } }, true); // касание карты во время поиска только закрывает поиск
 
-  // ---- ссылки: #at=41.90123,12.50123&n=Название – точка; #places=… – метки с другого устройства
+  // ---- ссылки: #at=41.90123,12.50123&n=Название – точка; #places=… – метки с другого устройства; #join=… – подключить устройство к общему списку
   function fromHash() {
-    const h = new URLSearchParams(location.hash.slice(1)), packed = h.get('places'), c = parseLL(h.get('at') || '');
-    if (!packed && !c) return;
-    history.replaceState(history.state, '', location.pathname + location.search);
+    const h = new URLSearchParams(location.hash.slice(1)), packed = h.get('places'), join = h.get('join'), c = parseLL(h.get('at') || '');
+    if (!packed && !c && !join) return;
+    history.replaceState(history.state, '', location.pathname + location.search); // код из ссылки в адресной строке не оставляем
+    if (join) {
+      const code = readCode(join); if (!code) return say('Код общего списка в ссылке не читается: ссылка обрезана.', null, 6000);
+      if (st && st.t === code.t && st.r === code.r && st.o.toLowerCase() === String(code.o).toLowerCase()) { say('Это устройство уже подключено к общему списку'); return openShared(); }
+      return openShared(code);
+    }
     if (packed) bring(packed, 'ссылки'); else openSpot({ ll: c, title: (h.get('n') || '').trim().slice(0, 80) || undefined, sub: h.get('n') ? 'Место из ссылки' : undefined }, { zoom: 16 });
   }
   addEventListener('hashchange', () => ready && fromHash());
@@ -464,6 +646,7 @@
   $('#b-layers').onclick = () => current?.type === 'layers' ? shut() : openLayers();
   $('#b-mine').onclick = () => current?.type === 'list' ? shut() : openList();
   $('#mine-n').textContent = live().length;
+  if (st) sync();
   const vv = window.visualViewport; if (vv) { const f = () => document.documentElement.style.setProperty('--vvh', vv.height + 'px'); vv.addEventListener('resize', f); f(); }
   (async () => {
     try {
