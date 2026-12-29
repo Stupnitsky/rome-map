@@ -1,0 +1,502 @@
+/* Rome map – карта Рима для телефона и планшета: свои метки, поиск адреса, транспорт, районы.
+   Основа карты – map_base.js, адреса – addresses.js, сведения о районе – hint.js.
+   Метки лежат в памяти браузера на устройстве (localStorage «rome-map-places»); между устройствами переносятся ссылкой или файлом.
+   У каждой метки есть id и время правки, удалённые помечаются, а не стираются: так списки двух устройств складываются без потерь. */
+(() => {
+  'use strict';
+  const $ = s => document.querySelector(s), msg = $('#msg');
+  // Не вышло начать: объясняем и даём кнопку, а не оставляем «Карта загружается…» навсегда
+  const fail = text => { const t = document.createElement('span'), b = document.createElement('button'); t.textContent = text; b.type = 'button'; b.textContent = 'Обновить'; b.onclick = () => location.reload(); msg.hidden = false; msg.replaceChildren(t, b); };
+  if (!window.maplibregl || !window.RomeMap || !RomeMap.addresses || !RomeMap.hint || !window.LINES || !window.STATIONS) return fail('Карта загрузилась не полностью. Проверь интернет и обнови страницу.');
+  const { FC, point, plain, PLACE } = RomeMap, A = RomeMap.addresses;
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches || new URLSearchParams(location.search).has('calm'), wide = matchMedia('(min-width: 700px)');
+  const ROME = [[12.36, 41.79], [12.64, 41.99]], INK = '#1f2120';
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; if (tag === 'button') n.type = 'button'; return n; };
+  const mem = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+  };
+
+  // ---- значки
+  const ICON = {
+    star: '<path d="M10 2.6l2.3 4.7 5.2.8-3.7 3.6.9 5.1L10 14.4l-4.7 2.4.9-5.1L2.5 8.1l5.2-.8z"/>',
+    starFill: '<path d="M10 2.6l2.3 4.7 5.2.8-3.7 3.6.9 5.1L10 14.4l-4.7 2.4.9-5.1L2.5 8.1l5.2-.8z" fill="currentColor"/>',
+    route: '<path d="M4.5 17V9.5a3 3 0 0 1 3-3h8"/><path d="M12.5 3.5l3 3-3 3"/>',
+    eye: '<path d="M1.8 10S4.8 4.5 10 4.5 18.2 10 18.2 10 15.2 15.5 10 15.5 1.8 10 1.8 10z"/><circle cx="10" cy="10" r="2.5"/>',
+    share: '<path d="M10 12.5V3M6.5 6 10 2.5 13.5 6"/><path d="M6 9.5H4.5V17h11V9.5H14"/>',
+    edit: '<path d="M3 17l1-4 9.5-9.5a1.8 1.8 0 0 1 2.5 0l.5.5a1.8 1.8 0 0 1 0 2.5L7 16z"/><path d="M12 5l3 3"/>',
+    pin: '<path d="M10 18c-2-3-5.5-6.2-5.5-10a5.500 5.500 0 0 1 11 0c0 3.800-3.500 7-5.500 10z"/><circle cx="10" cy="8" r="2"/>',
+    district: '<path d="M2.800 5.500 7.300 3.500l5.400 2 4.500-2v11l-4.500 2-5.400-2-4.500 2z"/><path d="M7.300 3.500v11M12.700 5.500v11"/>',
+    stop: '<rect x="5" y="3" width="10" height="11" rx="2.500"/><path d="M5 9h10M7.300 17l1.400-3M12.700 17l-1.400-3"/>',
+    globe: '<circle cx="10" cy="10" r="7.500"/><path d="M2.500 10h15M10 2.500c2.800 2.700 2.800 12.300 0 15M10 2.500c-2.800 2.700-2.800 12.300 0 15"/>',
+    chevron: '<path d="M7.500 4.500 13 10l-5.500 5.500"/>',
+    download: '<path d="M10 3v9.500M6.500 9 10 12.500 13.500 9M4 16.500h12"/>',
+    upload: '<path d="M10 13V3.500M6.500 7 10 3.500 13.500 7M4 16.500h12"/>',
+  };
+  const tpl = document.createElement('template');
+  const icon = (name, size = 20) => { tpl.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`; return tpl.content.firstChild; };
+  const pinIcon = (color, h = 34) => { const [fill, dot, rim = '#fff'] = Array.isArray(color) ? color : PLACE[color] || PLACE.red; tpl.innerHTML = `<svg class="pin" width="${h * 0.8}" height="${h}" viewBox="0 0 32 40" aria-hidden="true"><path d="M16 39C13 34 1.500 24.500 1.500 15.500a14.500 14.500 0 0 1 29 0C30.500 24.500 19 34 16 39z" fill="${fill}" stroke="${rim}" stroke-width="1.500"/><circle cx="16" cy="15.500" r="5" fill="${dot}"/></svg>`; return tpl.content.firstChild; };
+  const COLOR_NAME = { red: 'Бордовый', blue: 'Синий', green: 'Зелёный', ochre: 'Жёлтый', purple: 'Фиолетовый', ink: 'Серый' };
+
+  // ---- короткое сообщение внизу; action – кнопка в нём
+  const toast = $('#toast'); let toastT = 0;
+  const hush = () => toast.classList.remove('on');
+  function say(text, action, ms) {
+    toast.replaceChildren(el('span', '', text));
+    if (action) { const b = el('button', '', action.text); b.onclick = () => { hush(); action.run(); }; toast.append(b); }
+    toast.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(hush, ms || (action ? 7000 : 3500));
+  }
+
+  // ---- метки
+  const KEY = 'rome-map-places', HALF_YEAR = 180 * 864e5;
+  let places = mem.get(KEY, []); if (!Array.isArray(places)) places = [];
+  places = places.filter(p => p && typeof p.id === 'string' && Number.isFinite(p.lat) && Number.isFinite(p.lng) && !(p.deleted && Date.now() - p.updated > HALF_YEAR));
+  const live = () => places.filter(p => !p.deleted);
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const meters = (a, b) => { const r = Math.PI / 180; return 6371000 * Math.hypot((b[0] - a[0]) * r * Math.cos((a[1] + b[1]) / 2 * r), (b[1] - a[1]) * r); };
+  const savedAt = ll => live().find(p => meters([p.lng, p.lat], ll) < 3) || null;
+  function keep() { // записать метки и перерисовать всё, что от них зависит
+    const ok = mem.set(KEY, places);
+    if (!ok) say('Метки не записались: браузер не даёт хранить данные. Так бывает в частном режиме.', null, 6000);
+    $('#mine-n').textContent = live().length; drawPlaces(); paintChips(); return ok;
+  }
+  function addPlace({ ll, name, address = '' }) {
+    const now = Date.now(), zone = A.where(ll[0], ll[1]);
+    const p = { id: uid(), lat: +ll[1].toFixed(6), lng: +ll[0].toFixed(6), name: (name || (zone ? 'Метка: ' + zone : 'Метка ' + (live().length + 1))).slice(0, 80), note: '', color: 'red', address: address.slice(0, 120), created: now, updated: now };
+    places.push(p); keep(); navigator.storage?.persist?.().catch(() => {}); return p;
+  }
+  function removePlace(p) {
+    p.deleted = true; p.updated = Date.now(); keep();
+    if (current?.type === 'place' && current.place === p) shut(); else if (current?.type === 'list') drawList();
+    say('Метка удалена', { text: 'Вернуть', run: () => { delete p.deleted; p.updated = Date.now(); keep(); if (current?.type === 'list') drawList(); } });
+  }
+
+  // ---- расстояние от меня: по прямой, обновляется вместе с положением
+  let me = null;
+  const far = m => m < 950 ? Math.max(10, Math.round(m / 10) * 10) + ' м' : (m < 9950 ? (m / 1000).toFixed(1).replace('.', ',') : Math.round(m / 1000)) + ' км';
+  const away = ll => me ? far(meters(me, ll)) + ' от тебя по прямой' : '';
+  const awayNode = (tag, cls, ll) => { const n = el(tag, cls + ' away', away(ll)); n.dataset.ll = ll.join(); n.hidden = !me; return n; };
+  const refreshAway = () => document.querySelectorAll('.away').forEach(n => { n.textContent = away(n.dataset.ll.split(',').map(Number)); n.hidden = !me; });
+  const locate = () => new Promise((ok, no) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { me = [p.coords.longitude, p.coords.latitude]; refreshAway(); ok(me); }, no, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }) : no(new Error('no geolocation')));
+  const whyNot = e => e?.code === 1 ? 'Нет доступа к местоположению. Разреши его этому сайту в настройках браузера.' : 'Не получилось определить, где ты. Попробуй ещё раз под открытым небом.';
+
+  // ---- координаты и ссылки карт: «41.9028, 12.4964», 41°54'10.1"N 12°29'47.0"E, ссылка Google Maps или Apple Maps с координатами
+  function parseLL(text) {
+    const t = String(text).trim(), num = s => +s.replace(',', '.'); let m;
+    const ok = (lat, lng) => { if (lat > 5 && lat < 20 && lng > 35 && lng < 48) [lat, lng] = [lng, lat]; return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? [+lng.toFixed(6), +lat.toFixed(6)] : null; }; // долгота и широта Италии перепутаны местами – меняем
+    if ((m = t.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/))) return ok(+m[1], +m[2]); // само место в ссылке Google Maps
+    if ((m = t.match(/[?&#](?:q|query|ll|sll|center|destination|daddr|coordinate|viewpoint|at)=(?:loc:)?(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)/i))) return ok(+m[1], +m[2]);
+    if ((m = t.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/))) return ok(+m[1], +m[2]); // центр карты в ссылке Google Maps
+    if ((m = t.match(/^(-?\d{1,2}[.,]\d+)\s*[,;\s]\s*(-?\d{1,3}[.,]\d+)$/))) return ok(num(m[1]), num(m[2]));
+    if ((m = t.match(/(\d{1,2})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:[.,]\d+)?)["″]?\s*([NS])[\s,]+(\d{1,3})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:[.,]\d+)?)["″]?\s*([EW])/i)))
+      return ok((+m[1] + m[2] / 60 + num(m[3]) / 3600) * (/s/i.test(m[4]) ? -1 : 1), (+m[5] + m[6] / 60 + num(m[7]) / 3600) * (/w/i.test(m[8]) ? -1 : 1));
+    return null;
+  }
+  const fmtLL = ll => ll[1].toFixed(5) + ', ' + ll[0].toFixed(5);
+  const gmaps = ll => ll[1].toFixed(6) + ',' + ll[0].toFixed(6);
+
+  // ---- карта
+  let map = null, ready = false, zonesList = [], shapes = {}, chips = null, geo = null;
+  const layers = { metro: true, surface: false, tram: false, train: false, bus: false, roads: false, gra: true, names: true, muni: false, ...mem.get('rome-map-layers', {}), solid: false }; // объём при открытии всегда выключен
+  function applyLayers() {
+    mem.set('rome-map-layers', layers); if (!ready) return;
+    for (const k of [...RomeMap.KINDS, ...RomeMap.ROADS]) RomeMap.showKind(map, k.id, !!layers[k.id]);
+    RomeMap.showMunicipi(map, !!layers.muni, !!layers.train);
+    map.setLayoutProperty('solid', 'visibility', layers.solid ? 'visible' : 'none');
+    if ((map.getPitch() > 1) !== !!layers.solid) map.easeTo({ pitch: layers.solid ? 55 : 0, zoom: layers.solid ? Math.max(map.getZoom(), 15.5) : map.getZoom(), duration: calm ? 0 : 600 });
+    paintChips();
+  }
+  // Названия районов: все или только тот, на который нажали; в приоритете районы, где есть свои метки
+  function paintChips() {
+    if (!ready || !chips) return;
+    const sel = current?.type === 'zone' ? current.name : null, on = new Set(sel ? [sel] : []), n = {};
+    for (const p of live()) { const z = A.where(p.lng, p.lat); if (z) n[z] = (n[z] || 0) + 1; }
+    zonesList.forEach(z => { n[z.name] = z.small.reduce((a, s) => a + (n[s.name] || 0), 0); });
+    chips.show(!!layers.names || !!sel); chips.paint(on, name => n[name] || 0, layers.names ? null : on);
+    RomeMap.keep(sel);
+  }
+  function drawPlaces() {
+    if (!ready) return;
+    const sel = current?.type === 'place' ? current.place : null, tone = p => 'place-' + (PLACE[p.color] ? p.color : 'red');
+    map.getSource('marks').setData(FC(live().filter(p => p !== sel).map(p => point([p.lng, p.lat], { id: p.id, name: p.name, icon: tone(p), sort: p.created }))));
+    map.getSource('picked').setData(FC(sel && !sel.deleted ? [point([sel.lng, sel.lat], { id: sel.id, name: sel.name, icon: tone(sel) })] : current?.type === 'spot' ? [point(current.ll, { name: '', icon: 'place-spot' })] : []));
+  }
+  function addPlaceLayers() {
+    const text = { 'text-font': ['Noto Sans Bold'], 'text-size': 12.5, 'text-anchor': 'top', 'text-offset': [0, 0.2], 'text-max-width': 9, 'text-optional': true };
+    for (const id of ['marks', 'picked']) map.addSource(id, { type: 'geojson', data: FC([]) }); // «places» занято: так в основе называются подписи школ и парков
+    map.addLayer({ id: 'marks', type: 'symbol', source: 'marks', layout: { ...text, 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'sort'],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.62, 14, 0.95], 'text-field': ['step', ['zoom'], '', 12.5, ['get', 'name']] }, paint: { 'text-color': INK, 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
+    map.addLayer({ id: 'picked-halo', type: 'circle', source: 'picked', paint: { 'circle-color': INK, 'circle-radius': 17, 'circle-opacity': 0.13 } });
+    map.addLayer({ id: 'picked', type: 'symbol', source: 'picked', layout: { ...text, 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'text-allow-overlap': true, 'icon-size': 1.15, 'text-field': ['get', 'name'] },
+      paint: { 'text-color': INK, 'text-halo-color': '#ffffff', 'text-halo-width': 1.8 } });
+  }
+  // Поля карты, занятые поиском и карточкой: свободное место – над карточкой на телефоне, справа от неё на планшете
+  function room() {
+    const c = map.getContainer().getBoundingClientRect(), s = sheet.hidden ? null : sheet.getBoundingClientRect(), bar = $('#search').getBoundingClientRect();
+    const r = wide.matches ? { top: 24, bottom: 24, left: (s ? s.right - c.left : 0) + 24, right: 24 } : { top: Math.min(bar.top + 50, bar.bottom) - c.top + 16, bottom: (s ? c.bottom - s.top : 0) + 16, left: 16, right: 16 };
+    return r.left + r.right > c.width - 90 || r.top + r.bottom > c.height - 90 ? { top: 16, bottom: 16, left: 16, right: 16 } : r;
+  }
+  // Точка должна быть видна: в поле зрения – карту не трогаем; zoom – приблизить не меньше чем до него
+  function reveal(ll, zoom = null) {
+    if (!ready) return;
+    const r = room(), c = map.getContainer(), offset = [(r.left - r.right) / 2, (r.top - r.bottom) / 2], p = map.project(ll);
+    const seen = p.x > r.left && p.x < c.clientWidth - r.right && p.y > r.top + 30 && p.y < c.clientHeight - r.bottom;
+    if (zoom != null && (!seen || map.getZoom() < zoom - 0.4)) map.flyTo({ center: ll, zoom: Math.max(map.getZoom(), zoom), offset, duration: calm ? 0 : 900 });
+    else if (!seen) map.easeTo({ center: ll, offset, duration: calm ? 0 : 350 });
+  }
+  const fit = (bounds, maxZoom) => ready && map.fitBounds(bounds, { padding: room(), maxZoom, duration: calm ? 0 : 800, pitch: map.getPitch(), bearing: 0 });
+
+  // ---- карточка: на телефоне снизу, на планшете слева
+  const sheet = $('#sheet'), sheetTitle = $('#sheet-title'), sheetLead = $('#sheet-lead'), sheetBody = $('#sheet-body');
+  let current = null; // что открыто: { type: 'spot' | 'place' | 'zone' | 'list' | 'layers' | 'import', … }
+  const measure = () => document.documentElement.style.setProperty('--sheet-h', (sheet.hidden || wide.matches ? 0 : sheet.offsetHeight) + 'px');
+  function show({ title, lead = null, body, tall = false, cls = '' }) {
+    const again = !sheet.hidden && sheetTitle.textContent === title;
+    if (keepQuery) { askedFor = current; keepQuery = false; } else if (current !== askedFor) wipe(); // запрос остаётся только при карточке, выбранной из поиска
+    sheetTitle.textContent = title; sheetLead.replaceChildren(...(lead ? [lead] : [])); sheetBody.replaceChildren(...body); sheetBody.className = 'sheet-body' + (cls ? ' ' + cls : '');
+    sheet.classList.toggle('tall', tall); sheet.style.transform = ''; sheet.hidden = false; if (!again) sheetBody.scrollTop = 0;
+    document.body.classList.add('sheet-open'); document.body.classList.toggle('sheet-tall', tall); measure(); layer();
+  }
+  function shut() { // закрыть карточку и снять выбор с карты
+    if (sheet.hidden && !current) return;
+    sheet.hidden = true; current = null; wipe(); document.body.classList.remove('sheet-open', 'sheet-tall'); A.street(null); measure(); drawPlaces(); paintChips(); layer();
+  }
+  new ResizeObserver(measure).observe(sheet); wide.addEventListener('change', measure);
+  $('#sheet-x').onclick = shut;
+  // Смахнуть карточку вниз за верхний край
+  for (const n of sheet.querySelectorAll('.sheet-grip, .sheet-head')) {
+    let from = null, dy = 0;
+    n.addEventListener('pointerdown', e => { if (wide.matches || e.target.closest('button')) return; from = e.clientY; dy = 0; n.setPointerCapture(e.pointerId); });
+    n.addEventListener('pointermove', e => { if (from == null) return; dy = Math.max(0, e.clientY - from); sheet.style.transform = `translateY(${dy}px)`; });
+    const end = () => { if (from == null) return; from = null; if (dy > 80) shut(); sheet.style.transform = ''; };
+    n.addEventListener('pointerup', end); n.addEventListener('pointercancel', end);
+  }
+
+  const acts = list => { // ряд кнопок действий: значок и подпись
+    const box = el('div', 'acts');
+    for (const a of list) {
+      const n = el(a.href ? 'a' : 'button', 'act' + (a.cls ? ' ' + a.cls : ''));
+      if (a.href) { n.href = a.href; n.target = '_blank'; n.rel = 'noopener'; } else n.onclick = a.run;
+      n.append(icon(a.icon, 22), el('span', '', a.text)); box.append(n);
+    }
+    return box;
+  };
+  const route = ll => ({ icon: 'route', text: 'Маршрут', href: 'https://www.google.com/maps/dir/?api=1&destination=' + gmaps(ll) });
+  const pano = ll => ({ icon: 'eye', text: 'Street View', href: 'https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=' + gmaps(ll) });
+  const placeLink = (ll, name) => location.origin + location.pathname + '#at=' + ll[1].toFixed(5) + ',' + ll[0].toFixed(5) + (name ? '&n=' + encodeURIComponent(name) : '');
+  const send = (ll, name) => ({ icon: 'share', text: 'Поделиться', run: () => share(name || 'Точка на карте Рима', placeLink(ll, name)) });
+  async function share(title, url) {
+    if (navigator.share) { try { await navigator.share({ title, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+    try { await navigator.clipboard.writeText(url); say('Ссылка скопирована'); } catch { window.prompt('Скопируй ссылку', url); }
+  }
+  const zoneLink = name => { const b = el('button', 'zone-link'); b.append(name, icon('chevron', 16)); b.setAttribute('aria-label', 'Район ' + name + ': сведения'); b.onclick = () => openZone(name, true); return b; };
+
+  // Точка: нажали на карту, выбрали адрес, станцию или пришли по ссылке. s = { ll, title?, sub?, address?, homes? }
+  async function openSpot(s, { zoom = null } = {}) {
+    const mine = savedAt(s.ll); if (mine) return openPlace(mine, { zoom });
+    const cur = current = { type: 'spot', ...s }; A.street(s.homes || null); drawPlaces(); paintChips(); drawSpot();
+    if (s.homes?.length > 1) fit(s.homes.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds()), 17.4); else reveal(s.ll, zoom);
+    if (cur.title) return;
+    try { await A.load(); } catch (e) { console.error(e); } // ближайший адрес – когда подгрузится список домов
+    if (current !== cur) return;
+    const n = A.nearest(cur.ll[0], cur.ll[1]); if (n) { cur.title = cur.address = n.name; cur.near = true; drawSpot(); }
+  }
+  function drawSpot() {
+    const s = current, zone = A.where(s.ll[0], s.ll[1]), body = [];
+    const sub = s.near ? 'Ближайший дом к этой точке' : s.sub; if (sub && sub !== zone) body.push(el('p', 'sub', sub)); // район ниже и так стоит ссылкой
+    body.push(awayNode('p', 'sub', s.ll)); if (zone) body.push(zoneLink(zone));
+    body.push(el('p', 'sub', fmtLL(s.ll)));
+    body.push(acts([{ icon: 'star', text: 'Сохранить', cls: 'main', run: () => { const p = addPlace({ ll: s.ll, name: s.title, address: s.address || '' }); say('Сохранено в «Мои места»'); openPlace(p); } }, route(s.ll), pano(s.ll), send(s.ll, s.title)]));
+    show({ title: s.title || 'Точка на карте', lead: pinIcon([INK, '#fff']), body });
+  }
+
+  // Своя метка
+  function openPlace(p, { zoom = null } = {}) { current = { type: 'place', place: p }; A.street(null); drawPlaces(); paintChips(); drawPlace(); reveal([p.lng, p.lat], zoom); }
+  function drawPlace() {
+    const p = current.place, ll = [p.lng, p.lat], zone = A.where(p.lng, p.lat), body = [];
+    if (p.address && p.address !== p.name) body.push(el('p', 'sub', p.address));
+    body.push(awayNode('p', 'sub', ll)); if (zone) body.push(zoneLink(zone));
+    if (p.note) body.push(el('p', 'note', p.note));
+    body.push(acts([route(ll), pano(ll), send(ll, p.name), { icon: 'edit', text: 'Изменить', run: () => openEditor(p) }]));
+    show({ title: p.name, lead: pinIcon(p.color), body });
+  }
+
+  // Район: закрашен на карте, в карточке – где он, чем доехать, цена, соседи. fit – показать целиком, даже если виден
+  async function openZone(name, fitAll) {
+    if (!fitAll && current?.type === 'zone' && current.name === name) return shut(); // второе нажатие на то же название – убрать
+    const cur = current = { type: 'zone', name }; A.street(null); drawPlaces(); paintChips();
+    show({ title: name, body: [el('p', 'wait', 'Загружаю сведения о районе…')], cls: 'zone' });
+    let f = null; try { f = await RomeMap.hint.facts(name); } catch (e) { console.error(e); }
+    if (current !== cur) return;
+    show({ title: name, body: f ? [f.rows, f.map] : [el('p', 'wait', 'Про этот район сведений нет.')], cls: 'zone' });
+    const shape = shapes[name]; if (!shape || !ready) return;
+    const b = RomeMap.extend(new maplibregl.LngLatBounds(), shape), r = room(), c = map.getContainer(), [p, q] = [b.getNorthWest(), b.getSouthEast()].map(x => map.project(x));
+    if (fitAll || p.x < r.left || p.y < r.top || q.x > c.clientWidth - r.right || q.y > c.clientHeight - r.bottom) fit(RomeMap.roomy(b, 1.25), 14.5);
+  }
+
+  // Слои карты
+  function openLayers() {
+    current = { type: 'layers' }; A.street(null); drawPlaces(); paintChips();
+    const sw = (id, name, note, sample) => {
+      const l = el('label', 'lay'), t = el('span', 'lay-t', name), i = el('input'); i.type = 'checkbox'; i.checked = !!layers[id];
+      if (note) t.append(el('small', '', note)); l.append(t); if (sample) l.append(sample); l.append(i);
+      i.onchange = () => { layers[id] = i.checked; applyLayers(); }; return l;
+    };
+    const tone = k => { const s = el('span', 'lay-c'); if (k.id === 'metro') for (const c of 'ABC') { const b = el('b', '', c); b.style.background = RomeMap.LINE_COLOR[c]; s.append(b); } else if (k.color.line) { const i = el('i'); i.style.background = k.color.line; i.style.borderColor = k.color.case; s.append(i); } else { const b = el('b'); b.style.background = k.color; s.append(b); } return s; };
+    show({ title: 'Слои карты', body: [
+      el('p', 'cap', 'Транспорт'), ...RomeMap.KINDS.map(k => sw(k.id, k.name, k.note, tone(k))),
+      el('p', 'cap', 'Дороги'), ...RomeMap.ROADS.map(k => sw(k.id, k.name, k.note, tone(k))),
+      el('p', 'cap', 'Районы'), sw('names', 'Названия районов', 'нажми на название – сведения о районе'), sw('muni', 'Municipi', '15 официальных округов Рима'),
+      el('p', 'cap', 'Вид'), sw('solid', 'Дома в объёме', 'карта наклоняется, вблизи видны высоты домов'),
+    ] });
+  }
+
+  // Список своих меток
+  let sort = mem.get('rome-map-sort', 'new'), allLink = null;
+  function openList() { current = { type: 'list' }; A.street(null); drawPlaces(); paintChips(); drawList(); }
+  function drawList() {
+    const list = live(), body = [];
+    if (!list.length) body.push(el('p', 'empty', 'Пока пусто. Нажми на карту или найди адрес и сохрани место – оно появится здесь.'));
+    else {
+      if (list.length > 1) {
+        const seg = el('div', 'seg'); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Порядок списка');
+        for (const [id, text] of [['new', 'Новые'], ['near', 'Ближе ко мне'], ['name', 'По имени']]) {
+          const b = el('button', '', text); b.setAttribute('aria-pressed', sort === id && (id !== 'near' || !!me));
+          b.onclick = () => { sort = id; mem.set('rome-map-sort', id); if (id === 'near' && !me) { say('Определяю, где ты…'); locate().then(() => current?.type === 'list' && drawList(), e => say(whyNot(e), null, 6000)); } drawList(); };
+          seg.append(b);
+        }
+        body.push(seg);
+      }
+      const by = sort === 'near' && me ? (a, b) => meters(me, [a.lng, a.lat]) - meters(me, [b.lng, b.lat]) : sort === 'name' ? (a, b) => a.name.localeCompare(b.name, 'ru') : (a, b) => b.created - a.created;
+      for (const p of list.sort(by)) {
+        const r = el('button', 'row'), t = el('span', 'row-t'), zone = A.where(p.lng, p.lat), where = [p.address && p.address !== p.name ? p.address : '', zone].filter(Boolean).join(' • ');
+        t.append(el('b', '', p.name)); if (where) t.append(el('small', '', where)); if (p.note) t.append(el('small', 'one', p.note)); t.append(awayNode('small', '', [p.lng, p.lat]));
+        r.append(pinIcon(p.color, 30), t, icon('chevron', 16)); r.onclick = () => openPlace(p, { zoom: 15.5 }); body.push(r);
+      }
+    }
+    const tool = (ic, text, run, cls = '') => { const b = el('button', 'tool' + (cls ? ' ' + cls : '')); b.append(icon(ic), el('span', '', text)); b.onclick = run; return b; }, tools = el('div', 'tools');
+    if (list.length) { tools.append(tool('share', 'Передать на другое устройство', sendAll), tool('download', 'Сохранить список в файл', toFile)); allLink = null; linkOfAll().then(u => { allLink = u; }, console.error); }
+    tools.append(tool('upload', 'Загрузить список из файла', () => $('#file').click()));
+    body.push(tools, el('p', 'fine', 'Метки хранятся на этом устройстве, в памяти браузера. На другом телефоне или планшете список свой: перенеси его ссылкой или файлом. Списки складываются, ничего не теряется.'));
+    show({ title: 'Мои места', body, tall: true });
+  }
+
+  // ---- перенос меток между устройствами: ссылка со всеми метками внутри или файл
+  const pack = list => JSON.stringify({ v: 1, p: list.map(p => [p.id, p.lat, p.lng, p.name, p.color, p.note || '', p.address || '', p.created, p.updated, p.deleted ? 1 : 0]) });
+  const clean = a => {
+    if (!Array.isArray(a)) return null; const [id, lat, lng, name, color, note, address, created, updated, deleted] = a;
+    if (typeof id !== 'string' || !/^[a-z0-9]{6,24}$/.test(id) || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    return { id, lat, lng, name: String(name || 'Метка').slice(0, 80), note: String(note || '').slice(0, 500), color: PLACE[color] ? color : 'red', address: String(address || '').slice(0, 120), created: +created || Date.now(), updated: +updated || Date.now(), ...(deleted ? { deleted: true } : {}) };
+  };
+  const unpack = text => { const d = JSON.parse(text); if (d?.v !== 1 || !Array.isArray(d.p)) throw new Error('не тот вид'); return d.p.slice(0, 5000).map(clean).filter(Boolean); };
+  const b64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+  const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const through = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+  async function squeeze(text) { const raw = new TextEncoder().encode(text); try { return 'z' + b64(await through(raw, new CompressionStream('deflate-raw'))); } catch { return 'j' + b64(raw); } }
+  async function unsqueeze(s) { const bytes = unb64(s.slice(1)); return new TextDecoder().decode(s[0] === 'z' ? await through(bytes, new DecompressionStream('deflate-raw')) : bytes); }
+  const linkOfAll = async () => location.origin + location.pathname + '#places=' + await squeeze(pack(places));
+  async function sendAll() { share('Мои места на карте Рима', allLink || await linkOfAll()); }
+  async function toFile() {
+    const name = 'rome-map-places-' + new Date().toISOString().slice(0, 10) + '.json', text = pack(places);
+    // На телефоне и планшете – системное «Поделиться»: оттуда файл кладут в «Файлы», в почту или мессенджер. Где так нельзя – обычная загрузка
+    try {
+      const file = new File([text], name, { type: 'application/json' });
+      if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+    } catch (e) { if (e?.name === 'AbortError') return; console.warn(e); }
+    const a = el('a'), url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+  async function bring(packed, from) { // from – 'ссылки' или 'файла'
+    let list; try { list = unpack(packed.trimStart().startsWith('{') ? packed : await unsqueeze(packed)); } catch (e) { console.error(e); return say(from === 'файла' ? 'Это не файл с метками Rome map.' : 'Метки из ссылки не читаются: ссылка обрезана или повреждена.', null, 6000); }
+    const mine = new Map(places.map(p => [p.id, p])), fresh = list.filter(p => !p.deleted && !mine.has(p.id)), newer = list.filter(p => mine.has(p.id) && p.updated > mine.get(p.id).updated);
+    const changed = newer.filter(p => !p.deleted).length, gone = newer.filter(p => p.deleted && !mine.get(p.id).deleted).length;
+    if (!fresh.length && !changed && !gone) return say(`Все метки из ${from} здесь уже есть`);
+    current = { type: 'import' }; A.street(null); drawPlaces(); paintChips();
+    const parts = [fresh.length && `новых – ${fresh.length}`, changed && `изменённых – ${changed}`, gone && `удалённых на другом устройстве – ${gone}`].filter(Boolean), body = [el('p', 'sub', `Меток из ${from}: ${parts.join(', ')}. Здесь сейчас ${live().length}.`)];
+    for (const p of fresh.slice(0, 8)) { const r = el('div', 'row'), t = el('span', 'row-t'); t.append(el('b', '', p.name)); if (p.address && p.address !== p.name) t.append(el('small', '', p.address)); r.append(pinIcon(p.color, 30), t); body.push(r); }
+    if (fresh.length > 8) body.push(el('p', 'fine', `и ещё ${fresh.length - 8}`));
+    const tools = el('div', 'tools'), yes = el('button', 'tool main', fresh.length ? 'Добавить к моим' : 'Обновить мои'), no = el('button', 'tool plain', 'Не надо'); tools.append(yes, no); body.push(tools);
+    yes.onclick = () => { for (const p of [...fresh, ...newer]) mine.set(p.id, p); places = [...mine.values()]; keep(); say('Готово: меток теперь ' + live().length); openList(); };
+    no.onclick = shut;
+    show({ title: 'Метки с другого устройства', body });
+  }
+  $('#file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (f.size > 3e6) return say('Файл слишком большой для списка меток'); bring(await f.text(), 'файла'); };
+
+  // ---- правка метки
+  const editor = $('#editor'), form = $('#editor-form'); let editing = null;
+  $('#editor-colors').append(...Object.keys(PLACE).map(c => { const l = el('label'), i = el('input'), dot = el('i'); i.type = 'radio'; i.name = 'color'; i.value = c; i.setAttribute('aria-label', COLOR_NAME[c]); l.style.setProperty('--c', PLACE[c][0]); l.append(i, dot); return l; }));
+  function openEditor(p) {
+    editing = p; form.elements.name.value = p.name; form.elements.note.value = p.note || ''; form.elements.color.value = PLACE[p.color] ? p.color : 'red';
+    editor.hidden = false; layer(); form.elements.name.focus({ preventScroll: true });
+  }
+  function closeEditor() { if (editor.hidden) return; editor.hidden = true; editing = null; document.activeElement?.blur?.(); layer(); }
+  form.addEventListener('submit', e => {
+    e.preventDefault(); const p = editing; if (!p) return;
+    p.name = form.elements.name.value.trim().slice(0, 80) || p.name; p.note = form.elements.note.value.trim().slice(0, 500); p.color = form.elements.color.value || 'red'; p.updated = Date.now();
+    keep(); closeEditor(); if (current?.type === 'place' && current.place === p) drawPlace();
+  });
+  $('#editor-cancel').onclick = closeEditor;
+  $('#editor-delete').onclick = () => { const p = editing; closeEditor(); if (p) removePlace(p); };
+  editor.addEventListener('pointerdown', e => { if (e.target === editor) closeEditor(); });
+
+  // ---- поиск: свои метки, районы, станции, адреса Рима; по отдельной кнопке – OpenStreetMap
+  const q = $('#q'), qx = $('#q-x'), results = $('#results');
+  let searching = false, found = [], at = -1, runT = 0, online = null, addrFailed = false, zoneIndex = [], stationIndex = [], keepQuery = false, askedFor = null;
+  function wipe() { askedFor = null; if (searching || !q.value) return; q.value = ''; qx.hidden = true; online = null; }
+  function beginSearch() {
+    if (searching) return; searching = true; document.body.classList.add('searching'); layer();
+    if (!A.ready()) A.load().then(() => { addrFailed = false; }, e => { console.error(e); addrFailed = true; }).then(() => searching && run());
+    run();
+  }
+  function endSearch(picked) { if (!searching) return; searching = false; clearTimeout(runT); document.body.classList.remove('searching'); results.hidden = true; q.setAttribute('aria-expanded', 'false'); q.blur(); keepQuery = !!picked; if (!picked) wipe(); layer(); }
+  const spotRow = (s, ic, named = true) => ({ icon: icon(ic), title: s.title, sub: s.sub, pick: () => { endSearch(true); openSpot(s, { zoom: 16.5 }); }, save: () => addPlace({ ll: s.ll, name: named ? s.title : '', address: s.address || '' }), saved: !!savedAt(s.ll) });
+  const placeRow = p => ({ icon: pinIcon(p.color, 30), pin: true, title: p.name, sub: [p.address && p.address !== p.name ? p.address : '', A.where(p.lng, p.lat), away([p.lng, p.lat])].filter(Boolean).join(' • '), pick: () => { endSearch(true); openPlace(p, { zoom: 15.5 }); } });
+  const first = key => (a, b) => (b.key.startsWith(key) - a.key.startsWith(key)) || a.key.length - b.key.length;
+  function run() {
+    if (!searching) return;
+    const text = q.value.trim(), key = plain(text), rows = [], c = parseLL(text);
+    if (!text) {
+      const mine = live().sort((a, b) => b.created - a.created).slice(0, 6);
+      if (mine.length) rows.push({ cap: 'Мои места' }, ...mine.map(placeRow));
+      rows.push({ note: 'Введи адрес, район или станцию. Можно вставить координаты или длинную ссылку Google Maps.' });
+    } else if (c) rows.push(spotRow({ ll: c, title: fmtLL(c), sub: 'Точка по координатам' }, 'pin', false));
+    else if (/maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs/i.test(text)) rows.push({ note: 'В короткой ссылке Google Maps нет координат, прочитать её не получится. Открой место в Google Maps и вставь сюда его адрес или координаты.' });
+    else if (key.length < 2) rows.push({ note: 'Ещё пару букв…' });
+    else {
+      const mine = live().filter(p => plain([p.name, p.note, p.address].join(' ')).includes(key)).slice(0, 4).map(placeRow);
+      const zs = zoneIndex.filter(z => z.key.includes(key)).sort(first(key)).slice(0, 4).map(z => ({ icon: icon('district'), title: z.name, sub: z.zone ? 'Район • ' + z.zone : 'Большой район', pick: () => { endSearch(true); openZone(z.name, true); } }));
+      const ss = stationIndex.filter(s => s.key.includes(key)).sort(first(key)).slice(0, 4).map(s => spotRow({ ll: s.ll, title: s.name, sub: s.sub }, 'stop'));
+      const ad = A.ready() ? A.search(text).map(a => spotRow({ ll: a.ll, title: a.name, sub: [a.note, A.where(a.ll[0], a.ll[1])].filter(Boolean).join(' • '), address: a.name, homes: a.homes }, 'pin')) : [];
+      // Номер дома или слово «via», «piazza» в начале – ищут адрес, он идёт первым; иначе сначала районы и станции
+      const street = /\d/.test(text) || /^(via|viale|vicolo|piazza|piazzale|largo|corso|lungotevere|borgo|salita|circonvallazione|strada)\s/i.test(text);
+      rows.push(...mine, ...(street ? [...ad, ...zs, ...ss] : [...zs, ...ss, ...ad]));
+      if (!A.ready()) rows.push({ note: addrFailed ? 'Список адресов Рима не загрузился. Проверь интернет.' : 'Загружаю адреса Рима…' });
+      else if (!rows.length) rows.push({ note: 'В Риме такого не нашлось. Проверь написание или поищи в OpenStreetMap.' });
+      if (online?.text === text) rows.push({ cap: 'OpenStreetMap' }, ...online.rows);
+      else rows.push({ icon: icon('globe'), title: 'Искать в OpenStreetMap', sub: 'Места вне Рима, кафе, магазины. Запрос уйдёт на сервер OpenStreetMap', pick: () => goOnline(text) });
+    }
+    found = rows.filter(r => r.pick); at = -1;
+    results.replaceChildren(...rows.map(r => {
+      if (r.cap) return el('p', 'res-cap', r.cap);
+      if (r.note) return el('p', 'res-note', r.note);
+      const box = el('div', 'res'), main = el('button', 'res-main'), ic = el('span', 'res-ic' + (r.pin ? ' pin' : '')), t = el('span', 'res-t');
+      ic.append(r.icon); t.append(el('b', '', r.title)); if (r.sub) t.append(el('small', '', r.sub)); main.append(ic, t); main.setAttribute('role', 'option'); main.onclick = r.pick; box.append(main);
+      if (r.save) {
+        const s = el('button', 'res-save' + (r.saved ? ' on' : '')); s.append(icon(r.saved ? 'starFill' : 'star', 22)); s.setAttribute('aria-label', r.saved ? 'Уже в «Мои места»' : 'Сохранить в «Мои места»: ' + r.title);
+        s.onclick = () => { if (s.classList.contains('on')) return say('Это место уже в «Мои места»'); r.save(); s.classList.add('on'); s.replaceChildren(icon('starFill', 22)); s.setAttribute('aria-label', 'Уже в «Мои места»'); say('Сохранено в «Мои места»'); };
+        box.append(s);
+      }
+      r.node = box; return box;
+    }));
+    results.hidden = false; results.scrollTop = 0; q.setAttribute('aria-expanded', 'true');
+  }
+  async function goOnline(text) {
+    online = { text, rows: [{ note: 'Ищу в OpenStreetMap…' }] }; run();
+    try {
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=it&countrycodes=it&viewbox=11.6,42.5,13.4,41.3&q=' + encodeURIComponent(text), { headers: { Accept: 'application/json' } });
+      if (!r.ok) throw new Error(r.status);
+      const list = (await r.json()).filter(x => Number.isFinite(+x.lat) && Number.isFinite(+x.lon));
+      online = { text, rows: list.length ? list.map(x => { const parts = String(x.display_name || '').split(', '), title = String(x.name || parts[0] || 'Место').slice(0, 80); return spotRow({ ll: [+x.lon, +x.lat], title, sub: parts.filter(p => p !== title).slice(0, 4).join(', ') }, 'globe'); }) : [{ note: 'OpenStreetMap тоже ничего не нашёл.' }] };
+    } catch (e) { console.error(e); online = { text, rows: [{ note: 'OpenStreetMap не ответил. Проверь интернет и попробуй ещё раз.' }] }; }
+    if (searching && q.value.trim() === text) run();
+  }
+  const mark = i => { at = i; found.forEach((r, k) => r.node.classList.toggle('at', k === i)); found[i]?.node.scrollIntoView({ block: 'nearest' }); };
+  q.addEventListener('focus', beginSearch);
+  q.addEventListener('input', () => { qx.hidden = !q.value; beginSearch(); clearTimeout(runT); runT = setTimeout(run, 80); });
+  q.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && found.length) { e.preventDefault(); mark((at + (e.key === 'ArrowDown' ? 1 : -1) + found.length) % found.length); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endSearch(); }
+  });
+  $('#search-form').addEventListener('submit', e => { e.preventDefault(); clearTimeout(runT); run(); (found[at] || found[0])?.pick(); });
+  qx.onclick = () => { q.value = ''; qx.hidden = true; online = null; q.focus(); beginSearch(); run(); };
+
+  // ---- кнопка «Назад» на Android закрывает открытое (правку, поиск, карточку), а не уводит со страницы
+  let held = false, layerT = 0;
+  const anyOpen = () => !editor.hidden || searching || !sheet.hidden;
+  function layer() { clearTimeout(layerT); layerT = setTimeout(() => { const open = anyOpen(); if (open && !held) { held = true; history.pushState({ rm: 1 }, ''); } else if (!open && held) { held = false; history.back(); } }, 0); }
+  function closeTop() { if (!editor.hidden) closeEditor(); else if (searching) endSearch(); else shut(); }
+  addEventListener('popstate', () => { if (!held) return; held = false; closeTop(); layer(); });
+  addEventListener('keydown', e => { if (e.key === 'Escape' && anyOpen()) { e.preventDefault(); closeTop(); } });
+
+  // ---- нажатия на карту
+  let skip = 0, tapT = 0, lastTap = null;
+  function tap(e, forced) {
+    if (Date.now() - skip < 700) return;
+    clearTimeout(tapT); const pt = e.point;
+    const hit = map.queryRenderedFeatures([[pt.x - 12, pt.y - 12], [pt.x + 12, pt.y + 14]], { layers: ['picked', 'marks'] }).find(f => f.properties.id);
+    const mine = hit && places.find(p => p.id === hit.properties.id); if (mine) return openPlace(mine);
+    // Табличка района лежит поверх станций и остановок: открывается то, что видно под пальцем
+    const name = RomeMap.chipAt(map, pt); if (name) return openZone(name);
+    const stop = RomeMap.stopAt(map, pt); if (stop) return openSpot({ ll: stop.ll, title: stop.name, sub: stop.sub });
+    const ll = e.lngLat.toArray(); if (forced) return openSpot({ ll });
+    // Пустое место. Два касания подряд – это приближение двойным нажатием, тогда ничего не выбираем
+    const now = Date.now(), twice = lastTap && now - lastTap.t < 330 && Math.hypot(pt.x - lastTap.x, pt.y - lastTap.y) < 40; lastTap = { t: now, x: pt.x, y: pt.y };
+    if (!twice) tapT = setTimeout(() => { if (!sheet.hidden) shut(); else openSpot({ ll }); }, 280);
+  }
+  // Долгое нажатие ставит точку всегда, даже когда открыта карточка
+  function longPress(cv) {
+    let t = 0, from = null; const stop = () => { clearTimeout(t); from = null; };
+    cv.addEventListener('pointerdown', e => {
+      stop(); if (e.pointerType === 'mouse' || !e.isPrimary) return; from = [e.clientX, e.clientY];
+      t = setTimeout(() => { const r = cv.getBoundingClientRect(), pt = new maplibregl.Point(from[0] - r.left, from[1] - r.top); from = null; tap({ point: pt, lngLat: map.unproject(pt) }, true); skip = Date.now(); }, 550);
+    });
+    cv.addEventListener('pointermove', e => { if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 9) stop(); });
+    for (const type of ['pointerup', 'pointercancel', 'pointerleave']) cv.addEventListener(type, stop);
+    map.on('zoomstart', stop); map.on('dragstart', stop);
+  }
+  document.addEventListener('pointerdown', e => { if (searching && !$('#search').contains(e.target)) { endSearch(); if ($('#map').contains(e.target)) skip = Date.now(); } }, true); // касание карты во время поиска только закрывает поиск
+
+  // ---- ссылки: #at=41.90123,12.50123&n=Название – точка; #places=… – метки с другого устройства
+  function fromHash() {
+    const h = new URLSearchParams(location.hash.slice(1)), packed = h.get('places'), c = parseLL(h.get('at') || '');
+    if (!packed && !c) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    if (packed) bring(packed, 'ссылки'); else openSpot({ ll: c, title: (h.get('n') || '').trim().slice(0, 80) || undefined, sub: h.get('n') ? 'Место из ссылки' : undefined }, { zoom: 16 });
+  }
+  addEventListener('hashchange', () => ready && fromHash());
+
+  // ---- запуск
+  $('#b-layers').onclick = () => current?.type === 'layers' ? shut() : openLayers();
+  $('#b-mine').onclick = () => current?.type === 'list' ? shut() : openList();
+  $('#mine-n').textContent = live().length;
+  const vv = window.visualViewport; if (vv) { const f = () => document.documentElement.style.setProperty('--vvh', vv.height + 'px'); vv.addEventListener('resize', f); f(); }
+  (async () => {
+    try {
+      const [base, muni, zones] = await Promise.all([RomeMap.load(), RomeMap.municipi(), RomeMap.zones(), RomeMap.chipFont()]);
+      zonesList = zones;
+      for (const z of zones) { shapes[z.name] = RomeMap.shape(z, {}); zoneIndex.push({ name: z.name, key: plain(z.name) }); for (const s of z.small) { shapes[s.name] ||= RomeMap.shape(s, {}); if (s.name !== z.name) zoneIndex.push({ name: s.name, key: plain(s.name), zone: z.name }); } }
+      const seen = new Set(); for (const s of RomeMap.stations()) { const k = s.kind + s.name; if (s.name && !seen.has(k)) { seen.add(k); stationIndex.push({ ...s, key: plain(s.name) }); } }
+      const view = mem.get('rome-map-view', null), back = view && Array.isArray(view.c) && view.c.length === 2 && view.c.every(Number.isFinite) && Number.isFinite(view.z);
+      map = new maplibregl.Map({ container: 'map', style: base.style, ...(back ? { center: view.c, zoom: view.z } : { bounds: ROME, fitBoundsOptions: { padding: 24 } }), attributionControl: false, minZoom: 4, maxZoom: 18.5,
+        fadeDuration: 0, // без плавной смены: иначе остаются крупные булавки прежнего масштаба
+        dragRotate: false, pitchWithRotate: false, touchPitch: false, locale: RomeMap.LOCALE });
+      map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); // север всегда сверху
+      RomeMap.map = map; // для проверки из консоли
+      map.addControl(new maplibregl.AttributionControl({ customAttribution: 'Границы районов – immobiliare.it' }), 'bottom-right');
+      geo = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true, timeout: 15000 }, trackUserLocation: true, showAccuracyCircle: true, fitBoundsOptions: { maxZoom: 16, duration: calm ? 0 : 900 } });
+      geo.on('geolocate', e => { me = [e.coords.longitude, e.coords.latitude]; refreshAway(); });
+      geo.on('error', e => say(whyNot(e), null, 6000));
+      map.addControl(geo, 'bottom-right');
+      if (matchMedia('(hover: hover) and (pointer: fine)').matches) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+      map.addControl(new maplibregl.ScaleControl({ maxWidth: 90, unit: 'metric' }), 'bottom-left');
+      const credit = document.querySelector('.maplibregl-ctrl-attrib'); if (credit?.classList.contains('maplibregl-compact')) { credit.removeAttribute('open'); credit.classList.remove('maplibregl-compact-show'); } // на телефоне – свёрнуто под значок, иначе закрывает кнопки
+      map.on('error', e => console.warn(e.error?.message || e));
+      map.once('style.load', () => { try {
+        base.addIcons(map);
+        RomeMap.addMunicipi(map, muni); RomeMap.addRoads(map, muni); RomeMap.addTransit(map);
+        RomeMap.addHint(map, zones); chips = RomeMap.addChips(map, zones); RomeMap.addMunicipiNames(map, muni);
+        addPlaceLayers(); A.attach(map, 'marks');
+        ready = true; msg.hidden = true; applyLayers(); drawPlaces(); fromHash();
+        map.on('click', e => tap(e, false));
+        map.on('contextmenu', e => { e.preventDefault(); tap(e, true); skip = Date.now(); });
+        longPress(map.getCanvasContainer());
+        map.on('moveend', () => { const c = map.getCenter(); mem.set('rome-map-view', { c: [+c.lng.toFixed(5), +c.lat.toFixed(5)], z: +map.getZoom().toFixed(2) }); });
+        if (!mem.get('rome-map-hello', 0)) { mem.set('rome-map-hello', 1); setTimeout(() => !anyOpen() && say('Нажми на карту или найди адрес – место можно сохранить в «Мои места»', null, 7000), 1500); }
+      } catch (e) { console.error(e); fail('Карта не собралась. Обнови страницу.'); } });
+    } catch (e) { console.error(e); fail('Карта не загрузилась: нет связи с сервером карт. Обнови страницу, когда появится интернет.'); }
+  })();
+
+  // Страница открывается и без сети: служебный сценарий хранит её файлы и просмотренные участки карты
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || new URLSearchParams(location.search).has('sw'))) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(console.error));
+})();
