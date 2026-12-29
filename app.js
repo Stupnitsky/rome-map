@@ -55,8 +55,10 @@
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const meters = (a, b) => { const r = Math.PI / 180; return 6371000 * Math.hypot((b[0] - a[0]) * r * Math.cos((a[1] + b[1]) / 2 * r), (b[1] - a[1]) * r); };
   const savedAt = ll => live().find(p => meters([p.lng, p.lat], ll) < 3) || null;
+  let durable = false;
   function keep() { // записать метки и перерисовать всё, что от них зависит
     const ok = mem.set(KEY, places);
+    if (ok && !durable && places.length) { durable = true; navigator.storage?.persist?.().catch(() => {}); } // просим браузер не стирать метки при нехватке места
     if (!ok) say('Метки не записались: браузер не даёт хранить данные. Так бывает в частном режиме.', null, 6000);
     $('#mine-n').textContent = live().length; drawPlaces(); paintChips(); return ok;
   }
@@ -124,7 +126,7 @@
   function addPlaceLayers() {
     const text = { 'text-font': ['Noto Sans Bold'], 'text-size': 12.5, 'text-anchor': 'top', 'text-offset': [0, 0.2], 'text-max-width': 9, 'text-optional': true };
     for (const id of ['marks', 'picked']) map.addSource(id, { type: 'geojson', data: FC([]) }); // «places» занято: так в основе называются подписи школ и парков
-    map.addLayer({ id: 'marks', type: 'symbol', source: 'marks', layout: { ...text, 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'sort'],
+    map.addLayer({ id: 'marks', type: 'symbol', source: 'marks', layout: { ...text, 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['coalesce', ['get', 'sort'], 0],
       'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.62, 14, 0.95], 'text-field': ['step', ['zoom'], '', 12.5, ['get', 'name']] }, paint: { 'text-color': INK, 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
     map.addLayer({ id: 'picked-halo', type: 'circle', source: 'picked', paint: { 'circle-color': INK, 'circle-radius': 17, 'circle-opacity': 0.13 } });
     map.addLayer({ id: 'picked', type: 'symbol', source: 'picked', layout: { ...text, 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'text-allow-overlap': true, 'icon-size': 1.15, 'text-field': ['get', 'name'] },
@@ -278,6 +280,8 @@
     if (list.length) { tools.append(tool('share', 'Передать на другое устройство', sendAll), tool('download', 'Сохранить список в файл', toFile)); allLink = null; linkOfAll().then(u => { allLink = u; }, console.error); }
     tools.append(tool('upload', 'Загрузить список из файла', () => $('#file').click()));
     body.push(tools, el('p', 'fine', 'Метки хранятся на этом устройстве, в памяти браузера. На другом телефоне или планшете список свой: перенеси его ссылкой или файлом. Списки складываются, ничего не теряется.'));
+    // Safari на iPhone и iPad стирает память сайта, если неделю на него не заходить; у страницы на экране «Домой» такого срока нет (webkit.org/tracking-prevention)
+    if (navigator.standalone === false) body.push(el('p', 'fine warn', 'Это Safari: если неделю не открывать карту, он может стереть метки. Добавь карту на экран «Домой» – кнопка «Поделиться», затем «На экран „Домой“» (Share » Add to Home Screen). Там метки не стираются.'));
     show({ title: 'Мои места', body, tall: true });
   }
 

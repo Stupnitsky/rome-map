@@ -249,7 +249,7 @@ window.RomeMap = (() => {
     for (const id of CHIPS) {
       const inner = id === 'chips-inner', far = inner || id === 'chips-big' || id === 'chips-on-far', fixed = id.startsWith('chips-on');
       map.addLayer({ id, type: 'symbol', source: 'chips', ...(far ? { maxzoom: NEAR } : { minzoom: NEAR }), ...(inner ? { minzoom: 10 } : {}), filter: fixed ? ['get', far ? 'far' : 'near'] : ['all', ['!', ['get', 'on']], inner ? ['get', 'inner'] : ['==', ['get', 'big'], far]],
-        layout: { 'icon-image': ['get', 'icon'], 'icon-padding': 2, 'symbol-sort-key': ['get', 'sort'], 'icon-allow-overlap': fixed, ...layout } });
+        layout: { 'icon-image': ['get', 'icon'], 'icon-padding': 2, 'symbol-sort-key': ['coalesce', ['get', 'sort'], 0], 'icon-allow-overlap': fixed, ...layout } });
     }
     return {
       paint(on, weight = () => 0, shown = null) { // shown – Set названий, которые остаются; null – все

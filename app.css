@@ -125,6 +125,7 @@ body.sheet-tall .maplibregl-ctrl-bottom-right,body.sheet-tall .maplibregl-ctrl-b
 .tool.main{background:var(--blue);color:#fff;justify-content:center}.tool.main:active{background:var(--blue-d)}
 .tool.plain{background:var(--soft);color:var(--ink);justify-content:center}
 .fine{margin:14px 0 0;font-size:14px;line-height:1.4;color:var(--mute)}
+.fine.warn{padding:10px 12px;border-radius:10px;background:#fbf3df;color:#5c4a12}
 
 /* слои */
 .cap{margin:14px 0 2px;font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
