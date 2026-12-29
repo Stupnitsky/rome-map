@@ -48,7 +48,8 @@ RomeMap.hint = (() => {
     if (f.zone) out.push(row('Входит в', f.zone));
     if (f.near?.length) out.push(row('Рядом', f.near.join(', ')));
     const rows = el('div', 'facts'); rows.append(...out);
-    return { map, rows, zone: f.zone || '' };
+    const short = [`${num(f.km)} км от центра`, f.price ? money(f.price) : ''].filter(Boolean).join(' · '); // строка для свёрнутой карточки
+    return { map, rows, zone: f.zone || '', short };
   }
   return { facts };
 })();

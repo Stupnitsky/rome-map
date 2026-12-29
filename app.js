@@ -36,6 +36,7 @@
     stop: '<rect x="5" y="3" width="10" height="11" rx="2.500"/><path d="M5 9h10M7.300 17l1.400-3M12.700 17l-1.400-3"/>',
     globe: '<circle cx="10" cy="10" r="7.500"/><path d="M2.500 10h15M10 2.500c2.800 2.700 2.800 12.300 0 15M10 2.500c-2.800 2.700-2.800 12.300 0 15"/>',
     chevron: '<path d="M7.500 4.500 13 10l-5.500 5.500"/>',
+    up: '<path d="M4.500 12.500 10 7l5.500 5.500"/>',
     download: '<path d="M10 3v9.500M6.500 9 10 12.500 13.500 9M4 16.500h12"/>',
     upload: '<path d="M10 13V3.500M6.500 7 10 3.500 13.500 7M4 16.500h12"/>',
     sync: '<path d="M3.5 9.5a6.5 6.5 0 0 1 11.6-3.5M16.5 10.5a6.5 6.5 0 0 1-11.6 3.5"/><path d="M15.5 2.5V6H12M4.5 17.5V14H8"/>',
@@ -159,16 +160,23 @@
     if (zoom != null && (!seen || map.getZoom() < zoom - 0.4)) map.flyTo({ center: ll, zoom: Math.max(map.getZoom(), zoom), offset, duration: calm ? 0 : 900 });
     else if (!seen) map.easeTo({ center: ll, offset, duration: calm ? 0 : 350 });
   }
-  const fit = (bounds, maxZoom) => ready && map.fitBounds(bounds, { padding: room(), maxZoom, duration: calm ? 0 : 800, pitch: map.getPitch(), bearing: 0 });
+  const fit = (bounds, maxZoom) => ready && map.fitBounds(bounds, { padding: room(), maxZoom, duration: calm ? 0 : 800, pitch: map.getPitch(), bearing: map.getBearing() }); // поворот карты не сбиваем
 
   // ---- карточка: на телефоне снизу, на планшете слева
   const sheet = $('#sheet'), sheetTitle = $('#sheet-title'), sheetLead = $('#sheet-lead'), sheetBody = $('#sheet-body');
+  // Строка свёрнутой карточки. Страница могла обновиться наполовину (index.html прежний) – тогда строку создаём сами
+  const sheetPeek = $('#sheet-peek') || sheetBody.insertAdjacentElement('beforebegin', Object.assign(el('button', 'sheet-peek'), { id: 'sheet-peek' }));
+  const setPeek = on => { sheet.classList.toggle('peek', on); sheetPeek.hidden = !on; sheetPeek.setAttribute('aria-expanded', String(!on)); };
   let current = null; // что открыто: { type: 'spot' | 'place' | 'zone' | 'list' | 'layers' | 'import', … }
   const measure = () => document.documentElement.style.setProperty('--sheet-h', (sheet.hidden || wide.matches ? 0 : sheet.offsetHeight) + 'px');
-  function show({ title, lead = null, body, tall = false, cls = '' }) {
+  // peek – карточка умеет быть свёрнутой: на телефоне видна только строка под картой (название и peek.text), остальное – по нажатию.
+  // Свёрнута ли она сейчас – current.low
+  function show({ title, lead = null, body, tall = false, cls = '', peek = null }) {
     const again = !sheet.hidden && sheetTitle.textContent === title;
     if (keepQuery) { askedFor = current; keepQuery = false; } else if (current !== askedFor) wipe(); // запрос остаётся только при карточке, выбранной из поиска
     sheetTitle.textContent = title; sheetLead.replaceChildren(...(lead ? [lead] : [])); sheetBody.replaceChildren(...body); sheetBody.className = 'sheet-body' + (cls ? ' ' + cls : '');
+    if (peek) sheetPeek.replaceChildren(el('span', '', peek.text), el('b', '', 'Подробнее'), icon('up', 18));
+    setPeek(!!peek && current?.low === true && !wide.matches);
     sheet.classList.toggle('tall', tall); sheet.style.transform = ''; sheet.hidden = false; if (!again) sheetBody.scrollTop = 0;
     document.body.classList.add('sheet-open'); document.body.classList.toggle('sheet-tall', tall); measure(); layer();
   }
@@ -176,15 +184,29 @@
     if (sheet.hidden && !current) return;
     sheet.hidden = true; current = null; wipe(); document.body.classList.remove('sheet-open', 'sheet-tall'); A.street(null); measure(); drawPlaces(); paintChips(); layer();
   }
-  new ResizeObserver(measure).observe(sheet); wide.addEventListener('change', measure);
+  new ResizeObserver(measure).observe(sheet); wide.addEventListener('change', () => { setPeek(!wide.matches && current?.low === true && !sheet.hidden); measure(); });
   $('#sheet-x').onclick = shut;
-  // Смахнуть карточку вниз за верхний край
+  function rise() { // раскрыть свёрнутую карточку
+    if (!sheet.classList.contains('peek')) return;
+    setPeek(false); if (current) current.low = false; measure();
+    if (current?.type === 'zone') seeZone(current.name);
+  }
+  function sink() { // свернуть обратно; false – эта карточка не сворачивается
+    if (!current || current.low == null || wide.matches) return false;
+    current.low = true; setPeek(true); measure(); return true;
+  }
+  sheetPeek.onclick = rise;
+  // За верхний край: свёрнутую – потянуть вверх или нажать, раскроется; раскрытую – смахнуть вниз
   for (const n of sheet.querySelectorAll('.sheet-grip, .sheet-head')) {
     let from = null, dy = 0;
-    n.addEventListener('pointerdown', e => { if (wide.matches || e.target.closest('button')) return; from = e.clientY; dy = 0; n.setPointerCapture(e.pointerId); });
-    n.addEventListener('pointermove', e => { if (from == null) return; dy = Math.max(0, e.clientY - from); sheet.style.transform = `translateY(${dy}px)`; });
-    const end = () => { if (from == null) return; from = null; if (dy > 80) shut(); sheet.style.transform = ''; };
-    n.addEventListener('pointerup', end); n.addEventListener('pointercancel', end);
+    n.addEventListener('pointerdown', e => { if (wide.matches || e.target.closest('button')) return; from = e.clientY; dy = 0; try { n.setPointerCapture(e.pointerId); } catch {} });
+    n.addEventListener('pointermove', e => { if (from == null) return; dy = e.clientY - from; sheet.style.transform = `translateY(${Math.max(0, dy)}px)`; });
+    const end = up => {
+      if (from == null) return; from = null; const low = sheet.classList.contains('peek');
+      if (up && low && dy < 12) rise(); else if (dy > 80 && (low || !sink())) shut(); // раскрытая карточка района сначала сворачивается
+      sheet.style.transform = '';
+    };
+    n.addEventListener('pointerup', () => end(true)); n.addEventListener('pointercancel', () => end(false));
   }
 
   const acts = list => { // ряд кнопок действий: значок и подпись
@@ -236,17 +258,21 @@
     show({ title: p.name, lead: pinIcon(p.color), body });
   }
 
-  // Район: закрашен на карте, в карточке – где он, чем доехать, цена, соседи. fit – показать целиком, даже если виден
+  // Район: закрашен на карте, в карточке – где он, чем доехать, цена, соседи. fit – показать целиком, даже если виден.
+  // На телефоне карточка карту не закрывает: внизу только строка с названием, сведения – по нажатию на неё
   async function openZone(name, fitAll) {
     if (!fitAll && current?.type === 'zone' && current.name === name) return shut(); // второе нажатие на то же название – убрать
-    const cur = current = { type: 'zone', name }; A.street(null); drawPlaces(); paintChips();
-    show({ title: name, body: [el('p', 'wait', 'Загружаю сведения о районе…')], cls: 'zone' });
+    const cur = current = { type: 'zone', name, low: true }; A.street(null); drawPlaces(); paintChips();
+    show({ title: name, body: [el('p', 'wait', 'Загружаю сведения о районе…')], cls: 'zone', peek: { text: 'Загружаю сведения…' } });
     let f = null; try { f = await RomeMap.hint.facts(name); } catch (e) { console.error(e); }
     if (current !== cur) return;
-    show({ title: name, body: f ? [f.rows, f.map] : [el('p', 'wait', 'Про этот район сведений нет.')], cls: 'zone' });
+    show({ title: name, body: f ? [f.rows, f.map] : [el('p', 'wait', 'Про этот район сведений нет.')], cls: 'zone', peek: { text: f ? f.short : 'Сведений нет' } });
+    seeZone(name, fitAll);
+  }
+  function seeZone(name, fitAll) { // район целиком в свободной части карты; углы берём все четыре – карта может быть повёрнута
     const shape = shapes[name]; if (!shape || !ready) return;
-    const b = RomeMap.extend(new maplibregl.LngLatBounds(), shape), r = room(), c = map.getContainer(), [p, q] = [b.getNorthWest(), b.getSouthEast()].map(x => map.project(x));
-    if (fitAll || p.x < r.left || p.y < r.top || q.x > c.clientWidth - r.right || q.y > c.clientHeight - r.bottom) fit(RomeMap.roomy(b, 1.25), 14.5);
+    const b = RomeMap.extend(new maplibregl.LngLatBounds(), shape), r = room(), c = map.getContainer(), pts = [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].map(x => map.project(x)), xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+    if (fitAll || Math.min(...xs) < r.left || Math.min(...ys) < r.top || Math.max(...xs) > c.clientWidth - r.right || Math.max(...ys) > c.clientHeight - r.bottom) fit(RomeMap.roomy(b, 1.25), 14.5);
   }
 
   // Слои карты
@@ -658,14 +684,37 @@
       map = new maplibregl.Map({ container: 'map', style: base.style, ...(back ? { center: view.c, zoom: view.z } : { bounds: ROME, fitBoundsOptions: { padding: 24 } }), attributionControl: false, minZoom: 4, maxZoom: 18.5,
         fadeDuration: 0, // без плавной смены: иначе остаются крупные булавки прежнего масштаба
         dragRotate: false, pitchWithRotate: false, touchPitch: false, locale: RomeMap.LOCALE });
-      map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation(); // север всегда сверху
+      map.keyboard.disableRotation(); // карту крутят двумя пальцами, на компьютере – за компас; наклон – только слоем «Дома в объёме»
       RomeMap.map = map; // для проверки из консоли
       map.addControl(new maplibregl.AttributionControl({ customAttribution: 'Границы районов – immobiliare.it' }), 'bottom-right');
       geo = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true, timeout: 15000 }, trackUserLocation: true, showAccuracyCircle: true, fitBoundsOptions: { maxZoom: 16, duration: calm ? 0 : 900 } });
-      geo.on('geolocate', e => { me = [e.coords.longitude, e.coords.latitude]; refreshAway(); });
-      geo.on('error', e => say(whyNot(e), null, 6000));
+      let quiet = false; // точку «где я» показали сами, без нажатия: о неудаче тогда молчим
+      const geoBtn = map.getContainer().querySelector('.maplibregl-ctrl-bottom-right'); // кнопка появится в этом углу
+      geo.on('geolocate', e => { me = [e.coords.longitude, e.coords.latitude]; refreshAway(); geoBtn.querySelector('.geo-off')?.classList.remove('geo-off'); });
+      geo.on('error', e => { if (!quiet) say(whyNot(e), null, 7000); });
       map.addControl(geo, 'bottom-right');
-      if (matchMedia('(hover: hover) and (pointer: fine)').matches) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+      { // Нет доступа к местоположению – библиотека гасит кнопку, и нажатие молчит. Оставляем её живой: нажал – узнал, в чём дело
+        const b = geoBtn.querySelector('.maplibregl-ctrl-geolocate');
+        const wake = () => { if (b.title && b.disabled) { b.disabled = false; b.classList.add('geo-off'); } };
+        new MutationObserver(wake).observe(b, { attributes: true, attributeFilter: ['disabled', 'title'] });
+        b.addEventListener('click', e => {
+          quiet = false; if (!b.classList.contains('geo-off')) return;
+          e.stopImmediatePropagation(); say('Определяю, где ты…'); // доступа не было: пробуем сами, вдруг его уже дали
+          locate().then(() => { b.classList.remove('geo-off'); geo.trigger(); }, err => say(whyNot(err), null, 7000));
+        }, true);
+        // Разрешение уже дано – точка «где я» появляется сама. Карта при этом не едет: к себе – кнопкой
+        const showMe = (n = 0) => {
+          if (!geo._setup) return void (n < 20 && setTimeout(showMe, 150, n + 1));
+          if (geo._watchState !== 'OFF' || b.disabled || b.classList.contains('geo-off')) return;
+          quiet = true; if (!geo.trigger() || geo._watchState !== 'WAITING_ACTIVE') return;
+          geo._watchState = 'BACKGROUND'; b.classList.remove('maplibregl-ctrl-geolocate-waiting', 'maplibregl-ctrl-geolocate-active'); b.classList.add('maplibregl-ctrl-geolocate-background');
+        };
+        navigator.permissions?.query({ name: 'geolocation' }).then(p => { if (p.state === 'granted') showMe(); }).catch(() => {});
+      }
+      // Компас: на компьютере карту крутят, потянув за него, нажатие возвращает север наверх. На телефоне он виден, только пока карта повёрнута
+      const fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
+      map.addControl(new maplibregl.NavigationControl({ showZoom: fine, showCompass: true, visualizePitch: false }), 'bottom-right');
+      if (!fine) { const box = map.getContainer().querySelector('.maplibregl-ctrl-compass').parentElement, turn = () => { box.hidden = Math.abs(map.getBearing()) < 0.5; }; map.on('rotate', turn); turn(); }
       map.addControl(new maplibregl.ScaleControl({ maxWidth: 90, unit: 'metric' }), 'bottom-left');
       const credit = document.querySelector('.maplibregl-ctrl-attrib'); if (credit?.classList.contains('maplibregl-compact')) { credit.removeAttribute('open'); credit.classList.remove('maplibregl-compact-show'); } // на телефоне – свёрнуто под значок, иначе закрывает кнопки
       map.on('error', e => console.warn(e.error?.message || e));

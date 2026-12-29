@@ -62,6 +62,10 @@ body.searching .fab,body.sheet-open .fab-mine{display:none}
 .maplibregl-ctrl.maplibregl-ctrl-group{border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
 .maplibregl-ctrl-group button{width:46px;height:46px}
 .maplibregl-ctrl-group button+button{border-top:1px solid #e6e6e2}
+.maplibregl-ctrl[hidden]{display:none}
+/* компас: красная половина стрелки смотрит на север */
+.maplibregl-ctrl button.maplibregl-ctrl-compass .maplibregl-ctrl-icon{background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='34' height='34' viewBox='0 0 34 34'%3E%3Cpath fill='%23980a2b' d='M11.500 17 17 4.500 22.500 17z'/%3E%3Cpath fill='%23b4b8ba' d='M11.500 17 17 29.500 22.500 17z'/%3E%3C/svg%3E")}
+.maplibregl-ctrl-geolocate.geo-off .maplibregl-ctrl-icon{opacity:.4}
 .maplibregl-ctrl-scale{border-color:#55595b;background:rgba(255,255,255,.7);color:#3d4042;font:600 11px/1.2 "Fira Sans",sans-serif;padding:0 5px 1px}
 .maplibregl-ctrl-attrib{font:12px/1.5 "Fira Sans",sans-serif}
 .maplibregl-ctrl-attrib.maplibregl-compact{margin:0 10px 10px 0;min-height:24px}
@@ -82,6 +86,14 @@ body.sheet-tall .maplibregl-ctrl-bottom-right,body.sheet-tall .maplibregl-ctrl-b
 .sheet-head h2{flex:1;min-width:0;margin:5px 0 0;font-size:20px;font-weight:600;line-height:1.2;overflow-wrap:anywhere}
 .sheet-x{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--soft);color:#3d4042}
 .sheet-x:active{background:#e2e2dd}
+/* свёрнутая карточка района: под картой только название и строка, по нажатию раскрывается */
+.sheet-peek{display:none;flex:none;flex-wrap:wrap;align-items:center;gap:2px 8px;min-height:44px;margin:0 calc(var(--sr) + 12px) 10px calc(var(--sl) + 12px);padding:7px 10px 7px 12px;border-radius:10px;background:var(--soft);font-size:15px;line-height:1.3;text-align:left}
+.sheet-peek span{flex:1 1 auto;min-width:0;color:var(--ink)}
+.sheet-peek b{flex:none;margin-left:auto;font-weight:600;color:var(--blue)}
+.sheet-peek svg{flex:none;color:var(--blue)}
+.sheet-peek:active{background:#e2e2dd}
+.sheet.peek .sheet-peek{display:flex}
+.sheet.peek .sheet-body{display:none}
 .sheet-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:0 calc(var(--sr) + 16px) 16px calc(var(--sl) + 16px)}
 .sub{color:var(--mute);font-size:15px;line-height:1.35;overflow-wrap:anywhere}
 .sub+.sub{margin-top:2px}
