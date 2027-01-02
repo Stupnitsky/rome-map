@@ -81,7 +81,7 @@ window.RomeMap = (() => {
     { id: 'surface', name: 'Наземное метро', note: 'Metromare (Roma – Ostia) и Roma – Viterbo', color: '#6a55b8' },
     { id: 'tram', name: 'Трамваи', note: 'маршруты 2, 3, 5, 8, 14, 19', color: '#d6336c' },
     { id: 'train', name: 'Поезда', note: 'пригородные линии FL1 – FL8', color: '#46525c' },
-    { id: 'bus', name: 'Автобусы', note: 'остановки ATAC, вблизи видны номера', color: '#8a5a1c' },
+    { id: 'bus', name: 'Автобусы', note: 'нажми на остановку – увидишь, когда придёт автобус', color: '#8a5a1c' },
   ];
   // Дороги – отдельно от транспорта, в общую галочку не входят. GRA включена сразу: по ней видны очертания города
   const ROAD = { line: '#fff0c9', case: '#dfc389' }, GRA = { line: '#ffcf5c', case: '#b98718' };
@@ -93,7 +93,7 @@ window.RomeMap = (() => {
   const isAbc = p => p.kind === 'metro' && /\b[ABC]\b/.test(p.refs || p.ref || '');
   const kindOf = p => p.kind === 'metro' ? (isAbc(p) ? 'metro' : 'surface') : p.kind;
   const LAYERS = { metro: ['metro-case', 'metro-line', 'metro-dot', 'metro-icon', 'metro-end'], surface: ['surface-case', 'surface-line', 'surface-dot', 'surface-icon'], tram: ['tram-case', 'tram-line', 'tram-dot', 'tram-name'], train: ['train-case', 'train-line', 'train-dot', 'train-icon'], bus: ['bus-dot', 'bus-icon'], roads: ['roads-case', 'roads-line'], gra: ['gra-case', 'gra-line', 'gra-near-case', 'gra-near-line'] };
-  const STOPS = ['metro-end', 'metro-icon', 'metro-dot', 'surface-icon', 'surface-dot', 'train-icon', 'train-dot', 'tram-name', 'tram-dot', 'bus-icon', 'bus-dot'];
+  const STOPS = ['route-stops', 'metro-end', 'metro-icon', 'metro-dot', 'surface-icon', 'surface-dot', 'train-icon', 'train-dot', 'tram-name', 'tram-dot', 'bus-icon', 'bus-dot'];
   const REF_NAME = { RV: 'Roma – Viterbo' };
 
   // Звать после заливок и до addTransit: дороги ложатся поверх заливок, под названия улиц. Кольцо вблизи – точно по дороге из тайлов
@@ -125,7 +125,7 @@ window.RomeMap = (() => {
       map.addLayer({ id: k + '-case', type: 'line', source: 'lines', filter: only(k), layout: { 'line-cap': 'round', 'line-join': 'round', ...off }, paint: { 'line-color': '#ffffff', 'line-width': width(w, 2) } });
       map.addLayer({ id: k + '-line', type: 'line', source: 'lines', filter: only(k), layout: { 'line-cap': 'round', 'line-join': 'round', ...off }, paint: { 'line-color': ['get', 'color'], 'line-width': width(w, 0) } });
     }
-    map.addLayer({ id: 'bus-dot', type: 'circle', source: 'bus', maxzoom: 14.5, layout: off, paint: { 'circle-color': colorOf('bus'), 'circle-opacity': 0.75, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 12, 1.6, 14.5, 3.6] } });
+    map.addLayer({ id: 'bus-dot', type: 'circle', source: 'bus', minzoom: 12, maxzoom: 14.5, layout: off, paint: { 'circle-color': colorOf('bus'), 'circle-opacity': 0.75, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 12, 1.6, 14.5, 3.6] } });
     map.addLayer({ id: 'bus-icon', type: 'symbol', source: 'bus', minzoom: 14.5, layout: { ...text, ...off, 'icon-image': 'stop-bus', 'icon-allow-overlap': true, 'icon-size': 0.8, 'text-size': 11.5, 'text-field': ['step', ['zoom'], '', 15.6, ['get', 'refs']] }, paint: { ...ink, 'text-color': '#6b430f' } });
     for (const [k, until] of [['tram', 24], ['train', 12], ['surface', 12], ['metro', 12]])
       map.addLayer({ id: k + '-dot', type: 'circle', source: 'stops', maxzoom: until, filter: only(k), layout: off,
@@ -134,6 +134,7 @@ window.RomeMap = (() => {
     for (const k of ['train', 'surface', 'metro'])
       map.addLayer({ id: k + '-icon', type: 'symbol', source: 'stops', minzoom: 12, filter: only(k), layout: { ...text, ...off, 'icon-image': ['get', 'icon'], 'icon-allow-overlap': true, 'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.75, 14, 1.05], 'text-field': ['step', ['zoom'], '', 13, ['get', 'name']] }, paint: ink });
     map.addLayer({ id: 'metro-end', type: 'symbol', source: 'stops', maxzoom: 12, filter: ['get', 'end'], layout: { 'icon-image': ['get', 'icon'], 'icon-allow-overlap': true, 'icon-size': 0.95, ...off } });
+    RomeMap.live?.addLayers(map); // маршруты и машины – arrivals.js
   }
 
   let busLoaded = false;
@@ -141,7 +142,7 @@ window.RomeMap = (() => {
     for (const l of LAYERS[id]) if (map.getLayer(l)) map.setLayoutProperty(l, 'visibility', on ? 'visible' : 'none');
     if (id === 'bus' && on && !busLoaded) {
       busLoaded = true;
-      fetch('data/bus_stops.json').then(r => r.json()).then(d => map.getSource('bus').setData(FC(d.map(([x, y, name, refs]) => point([x, y], { kind: 'bus', name, refs }))))).catch(e => { busLoaded = false; console.error(e); });
+      (RomeMap.live?.stops() || Promise.reject()).catch(() => fetch('data/bus_stops.json').then(r => r.json())).then(d => map.getSource('bus').setData(FC(d.map(([x, y, name, refs, id = '']) => point([x, y], { kind: 'bus', name, refs, id }))))).catch(e => { busLoaded = false; console.error(e); });
     }
   }
 
@@ -151,7 +152,7 @@ window.RomeMap = (() => {
     const [hit] = layers.length ? map.queryRenderedFeatures([[at.x - pad, at.y - pad], [at.x + pad, at.y + pad]], { layers }) : [];
     if (!hit) return null;
     const p = hit.properties, kind = KINDS.find(k => k.id === p.kind);
-    return { ll: hit.geometry.coordinates.slice(0, 2), name: p.name || 'Остановка', sub: `${kind.name}: ${p.refs}`, kind: p.kind };
+    return { ll: hit.geometry.coordinates.slice(0, 2), name: p.name || 'Остановка', sub: `${kind.name}: ${p.refs}`, kind: p.kind, id: p.id || '' };
   }
   // Все станции рельсового транспорта – для поиска по названию
   const stations = () => STATIONS.features.map(f => { const p = f.properties, kind = kindOf(p); return { ll: f.geometry.coordinates, name: p.name, kind, sub: `${KINDS.find(k => k.id === kind).name}: ${p.refs.split(', ').map(r => REF_NAME[r] || r).join(', ')}` }; });

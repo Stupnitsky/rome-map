@@ -3,9 +3,9 @@
    – тяжёлое и редко меняющееся (data/, fonts/, vendor/, icons/): из памяти, в сеть – только в первый раз.
      ПОСЛЕ ЗАМЕНЫ ФАЙЛОВ В ЭТИХ ПАПКАХ ПОМЕНЯЙ VERSION – иначе на устройствах останутся старые;
    – плитки и шрифты подложки (tiles.openfreemap.org): из памяти, не больше MAX_TILES последних. */
-const VERSION = '2';
+const VERSION = '3';
 const APP = 'rome-map-app-' + VERSION, TILES = 'rome-map-tiles-1', MAX_TILES = 600;
-const CORE = ['./', 'app.css', 'app.js', 'map_base.js', 'addresses.js', 'hint.js', 'sync.js', 'manifest.webmanifest', 'fonts/fonts.css', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
+const CORE = ['./', 'app.css', 'app.js', 'map_base.js', 'arrivals.js', 'addresses.js', 'hint.js', 'sync.js', 'manifest.webmanifest', 'fonts/fonts.css', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
   'data/transit.js', 'data/zones_geo.json', 'data/municipi.json', 'data/hints.json', 'icons/icon-192.png'];
 
 // Запас на случай без сети: адреса Рима, остановки и буквы. Не скачались – не беда, возьмутся при первом обращении
@@ -43,6 +43,8 @@ self.addEventListener('fetch', e => {
   if (u.origin === location.origin) {
     if (req.headers.has('range')) return;
     e.respondWith(/\/(data|fonts|vendor|icons)\//.test(u.pathname) ? cacheFirst(req, APP) : networkFirst(req, APP));
+  } else if (u.hostname === 'raw.githubusercontent.com' && /\/rome-map\/schedule\/(lines|stops|rails|line\/)/.test(u.pathname)) {
+    e.respondWith(networkFirst(req, APP)); // маршруты и остановки открываются и без сети; время прибытия – только с сетью
   } else if (u.hostname === 'tiles.openfreemap.org') {
     // Сами плитки и буквы не меняются по своему адресу; описание стиля и набора плиток обновляется – его берём из сети
     e.respondWith(/\.(pbf|png|webp|jpg)$/.test(u.pathname) ? cacheFirst(req, TILES, true) : networkFirst(req, TILES));

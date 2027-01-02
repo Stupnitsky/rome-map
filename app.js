@@ -8,7 +8,7 @@
   const $ = s => document.querySelector(s), msg = $('#msg');
   // Не вышло начать: объясняем и даём кнопку, а не оставляем «Карта загружается…» навсегда
   const fail = text => { const t = document.createElement('span'), b = document.createElement('button'); t.textContent = text; b.type = 'button'; b.textContent = 'Обновить'; b.onclick = () => location.reload(); msg.hidden = false; msg.replaceChildren(t, b); };
-  if (!window.maplibregl || !window.RomeMap || !RomeMap.addresses || !RomeMap.hint || !RomeMap.cloud || !window.LINES || !window.STATIONS) {
+  if (!window.maplibregl || !window.RomeMap || !RomeMap.addresses || !RomeMap.live || !RomeMap.hint || !RomeMap.cloud || !window.LINES || !window.STATIONS) {
     // Часть файлов не дошла или пришла в прежней версии (страница обновилась наполовину). Один раз пробуем заново сами, потом говорим
     try { if (!sessionStorage.getItem('rome-map-retry')) { sessionStorage.setItem('rome-map-retry', '1'); return void setTimeout(() => location.reload(), 700); } } catch {}
     return fail('Карта загрузилась не полностью. Проверь интернет и обнови страницу.');
@@ -113,7 +113,8 @@
 
   // ---- карта
   let map = null, ready = false, zonesList = [], shapes = {}, chips = null, geo = null;
-  const layers = { metro: true, surface: false, tram: false, train: false, bus: false, roads: false, gra: true, names: true, muni: false, ...mem.get('rome-map-layers', {}), solid: false }; // объём при открытии всегда выключен
+  const layers = { metro: true, surface: false, tram: false, train: false, bus: true, roads: false, gra: true, names: true, muni: false, ...mem.get('rome-map-layers', {}), solid: false }; // объём при открытии всегда выключен
+  if (!mem.get('rome-map-bus-on', false)) { layers.bus = true; mem.set('rome-map-bus-on', true); } // время автобусов появилось 02.01.2027: один раз включаем остановки всем
   function applyLayers() {
     mem.set('rome-map-layers', layers); if (!ready) return;
     for (const k of [...RomeMap.KINDS, ...RomeMap.ROADS]) RomeMap.showKind(map, k.id, !!layers[k.id]);
@@ -182,7 +183,7 @@
   }
   function shut() { // закрыть карточку и снять выбор с карты
     if (sheet.hidden && !current) return;
-    sheet.hidden = true; current = null; wipe(); document.body.classList.remove('sheet-open', 'sheet-tall'); A.street(null); measure(); drawPlaces(); paintChips(); layer();
+    sheet.hidden = true; current = null; if (ready) RomeMap.live.clear(map); wipe(); document.body.classList.remove('sheet-open', 'sheet-tall'); A.street(null); measure(); drawPlaces(); paintChips(); layer();
   }
   new ResizeObserver(measure).observe(sheet); wide.addEventListener('change', () => { setPeek(!wide.matches && current?.low === true && !sheet.hidden); measure(); });
   $('#sheet-x').onclick = shut;
@@ -230,8 +231,8 @@
 
   // Точка: нажали на карту, выбрали адрес, станцию или пришли по ссылке. s = { ll, title?, sub?, address?, homes? }
   async function openSpot(s, { zoom = null } = {}) {
-    const mine = savedAt(s.ll); if (mine) return openPlace(mine, { zoom });
-    const cur = current = { type: 'spot', ...s }; A.street(s.homes || null); drawPlaces(); paintChips(); drawSpot();
+    const mine = savedAt(s.ll); if (mine) return openPlace(mine, { zoom, stop: s.stop });
+    const cur = current = { type: 'spot', ...s }; if (s.stop) cur.board = boardOf(cur, s.stop); A.street(s.homes || null); drawPlaces(); paintChips(); drawSpot();
     if (s.homes?.length > 1) fit(s.homes.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds()), 17.4); else reveal(s.ll, zoom);
     if (cur.title) return;
     try { await A.load(); } catch (e) { console.error(e); } // ближайший адрес – когда подгрузится список домов
@@ -241,21 +242,38 @@
   function drawSpot() {
     const s = current, zone = A.where(s.ll[0], s.ll[1]), body = [];
     const sub = s.near ? 'Ближайший дом к этой точке' : s.sub; if (sub && sub !== zone) body.push(el('p', 'sub', sub)); // район ниже и так стоит ссылкой
+    if (s.board) body.push(s.board);
     body.push(awayNode('p', 'sub', s.ll)); if (zone) body.push(zoneLink(zone));
-    body.push(el('p', 'sub', fmtLL(s.ll)));
+    if (!s.stop) body.push(el('p', 'sub', fmtLL(s.ll)));
     body.push(acts([{ icon: 'star', text: 'Сохранить', cls: 'main', run: () => { const p = addPlace({ ll: s.ll, name: s.title, address: s.address || '' }); say('Сохранено в «Мои места»'); openPlace(p); } }, route(s.ll), pano(s.ll), send(s.ll, s.title)]));
-    show({ title: s.title || 'Точка на карте', lead: pinIcon([INK, '#fff']), body });
+    show({ title: s.title || 'Точка на карте', lead: s.stop ? icon('stop', 26) : pinIcon([INK, '#fff']), body });
   }
 
   // Своя метка
-  function openPlace(p, { zoom = null } = {}) { current = { type: 'place', place: p }; A.street(null); drawPlaces(); paintChips(); drawPlace(); reveal([p.lng, p.lat], zoom); }
+  function openPlace(p, { zoom = null, stop = null } = {}) {
+    const cur = current = { type: 'place', place: p }; if (stop) cur.board = boardOf(cur, stop);
+    else if (p.name) RomeMap.live.stops().then(l => { const s = l.find(s => s[2] === p.name && RomeMap.live.meters([p.lng, p.lat], s) < 20); if (s && current === cur) { cur.board = boardOf(cur, { id: s[4], kind: 'bus', ll: [s[0], s[1]] }); drawPlace(); } }).catch(() => {}); // сохранённая остановка – тоже с табло
+    A.street(null); drawPlaces(); paintChips(); drawPlace(); reveal([p.lng, p.lat], zoom); }
   function drawPlace() {
     const p = current.place, ll = [p.lng, p.lat], zone = A.where(p.lng, p.lat), body = [];
-    if (p.address && p.address !== p.name) body.push(el('p', 'sub', p.address));
+    if (p.address && p.address !== p.name) body.push(el('p', 'sub', p.address)); if (current.board) body.push(current.board);
     body.push(awayNode('p', 'sub', ll)); if (zone) body.push(zoneLink(zone));
     if (p.note) body.push(el('p', 'note', p.note));
     body.push(acts([route(ll), pano(ll), send(ll, p.name), { icon: 'edit', text: 'Изменить', run: () => openEditor(p) }]));
     show({ title: p.name, lead: pinIcon(p.color), body });
+  }
+
+  // Табло остановки: когда что придёт; нажали на строку – маршрут на карте
+  const boardOf = (cur, stop) => RomeMap.live.board(stop, { open: () => current === cur, pick: openLine });
+
+  // Маршрут: линия, остановки и машины на ней. На телефоне – одна строка под картой, чтобы карту не закрывать
+  async function openLine(id) {
+    const cur = current = { type: 'line', id, low: true }; A.street(null); drawPlaces(); paintChips(); let info = null, n;
+    const words = () => n === undefined ? 'Смотрю, кто на линии…' : n === null ? 'Живых данных сейчас нет' : n ? 'Сейчас на линии: ' + n : 'Сейчас на линии никого не видно';
+    const draw = () => { if (current !== cur) return; show({ title: info ? info.ends.join(' – ') : 'Маршрут', lead: info ? RomeMap.live.badge(info.name, info.kind) : null, peek: { text: words() }, body: [el('p', 'sub', words()), el('p', 'sub', 'Зелёные кружки – машины по GPS, место обновляется каждые 20 секунд. Нажми на остановку линии, чтобы узнать, когда придёт ближайшая.')] }); };
+    draw();
+    try { info = await RomeMap.live.route(map, id, { count: k => { n = k; draw(); } }); } catch (e) { console.error(e); if (current === cur) { shut(); say('Маршрут не загрузился. Проверь интернет.'); } return; }
+    if (!info || current !== cur) return; RomeMap.live.raise(map); draw(); fit(info.bounds, 15);
   }
 
   // Район: закрашен на карте, в карточке – где он, чем доехать, цена, соседи. fit – показать целиком, даже если виден.
@@ -548,10 +566,11 @@
 
   // ---- поиск: свои метки, районы, станции, адреса Рима; по отдельной кнопке – OpenStreetMap
   const q = $('#q'), qx = $('#q-x'), results = $('#results');
-  let searching = false, found = [], at = -1, runT = 0, online = null, addrFailed = false, zoneIndex = [], stationIndex = [], keepQuery = false, askedFor = null;
+  let searching = false, found = [], at = -1, runT = 0, online = null, addrFailed = false, zoneIndex = [], stationIndex = [], busIndex = null, lineIndex = null, keepQuery = false, askedFor = null;
   function wipe() { askedFor = null; if (searching || !q.value) return; q.value = ''; qx.hidden = true; online = null; }
   function beginSearch() {
     if (searching) return; searching = true; document.body.classList.add('searching'); layer();
+    if (!busIndex) Promise.all([RomeMap.live.stops(), RomeMap.live.lines()]).then(([s, l]) => { busIndex = s.map(s => ({ s, key: plain(s[2]) })); lineIndex = l; if (searching) run(); }, console.error);
     if (!A.ready()) A.load().then(() => { addrFailed = false; }, e => { console.error(e); addrFailed = true; }).then(() => searching && run());
     run();
   }
@@ -565,18 +584,20 @@
     if (!text) {
       const mine = live().sort((a, b) => b.created - a.created).slice(0, 6);
       if (mine.length) rows.push({ cap: 'Мои места' }, ...mine.map(placeRow));
-      rows.push({ note: 'Введи адрес, район или станцию. Можно вставить координаты или длинную ссылку Google Maps.' });
+      rows.push({ note: 'Введи адрес, номер автобуса, остановку, район или станцию. Можно вставить координаты или длинную ссылку Google Maps.' });
     } else if (c) rows.push(spotRow({ ll: c, title: fmtLL(c), sub: 'Точка по координатам' }, 'pin', false));
     else if (/maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs/i.test(text)) rows.push({ note: 'В короткой ссылке Google Maps нет координат, прочитать её не получится. Открой место в Google Maps и вставь сюда его адрес или координаты.' });
-    else if (key.length < 2) rows.push({ note: 'Ещё пару букв…' });
+    else if (key.length < 2 && !(lineIndex || []).some(l => l[1] === text.toUpperCase())) rows.push({ note: 'Ещё пару букв…' });
     else {
       const mine = live().filter(p => plain([p.name, p.note, p.address].join(' ')).includes(key)).slice(0, 4).map(placeRow);
       const zs = zoneIndex.filter(z => z.key.includes(key)).sort(first(key)).slice(0, 4).map(z => ({ icon: icon('district'), title: z.name, sub: z.zone ? 'Район • ' + z.zone : 'Большой район', pick: () => { endSearch(true); openZone(z.name, true); } }));
-      const ss = stationIndex.filter(s => s.key.includes(key)).sort(first(key)).slice(0, 4).map(s => spotRow({ ll: s.ll, title: s.name, sub: s.sub }, 'stop'));
+      const ss = stationIndex.filter(s => s.key.includes(key)).sort(first(key)).slice(0, 4).map(s => spotRow({ ll: s.ll, title: s.name, sub: s.sub, stop: { ll: s.ll, kind: s.kind } }, 'stop'));
+      const num = text.toUpperCase().replace(/^(АВТОБУС|ТРАМВАЙ|BUS|TRAM|LINEA)\s+/, ''), ls = (lineIndex || []).filter(l => l[1].toUpperCase() === num || (/\d/.test(num) && l[1].toUpperCase().startsWith(num))).sort((a, b) => a[1].length - b[1].length).slice(0, 4).map(l => ({ icon: RomeMap.live.badge(l[1], l[2]), pin: true, title: l[3].join(' – '), sub: { bus: 'Автобус ', tram: 'Трамвай ', metro: 'Метро ' }[l[2]] + l[1], pick: () => { endSearch(true); openLine(l[0]); } }));
+      const bs = (busIndex || []).filter(b => b.s[4] === text || (!/^\d+$/.test(text) && key.length > 2 && b.key.includes(key))).sort(first(key)).slice(0, 4).map(({ s }) => spotRow({ ll: [s[0], s[1]], title: s[2], sub: `Остановка ${s[4]} • ${s[3]}`, stop: { id: s[4], kind: 'bus', ll: [s[0], s[1]] } }, 'stop'));
       const ad = A.ready() ? A.search(text).map(a => spotRow({ ll: a.ll, title: a.name, sub: [a.note, A.where(a.ll[0], a.ll[1])].filter(Boolean).join(' • '), address: a.name, homes: a.homes }, 'pin')) : [];
       // Номер дома или слово «via», «piazza» в начале – ищут адрес, он идёт первым; иначе сначала районы и станции
       const street = /\d/.test(text) || /^(via|viale|vicolo|piazza|piazzale|largo|corso|lungotevere|borgo|salita|circonvallazione|strada)\s/i.test(text);
-      rows.push(...mine, ...(street ? [...ad, ...zs, ...ss] : [...zs, ...ss, ...ad]));
+      rows.push(...ls, ...mine, ...(street ? [...ad, ...bs, ...zs, ...ss] : [...zs, ...ss, ...bs, ...ad]));
       if (!A.ready()) rows.push({ note: addrFailed ? 'Список адресов Рима не загрузился. Проверь интернет.' : 'Загружаю адреса Рима…' });
       else if (!rows.length) rows.push({ note: 'В Риме такого не нашлось. Проверь написание или поищи в OpenStreetMap.' });
       if (online?.text === text) rows.push({ cap: 'OpenStreetMap' }, ...online.rows);
@@ -633,9 +654,10 @@
     clearTimeout(tapT); const pt = e.point;
     const hit = map.queryRenderedFeatures([[pt.x - 12, pt.y - 12], [pt.x + 12, pt.y + 14]], { layers: ['picked', 'marks'] }).find(f => f.properties.id);
     const mine = hit && places.find(p => p.id === hit.properties.id); if (mine) return openPlace(mine);
+    const car = RomeMap.live.carAt(map, pt); if (car) return say(car);
     // Табличка района лежит поверх станций и остановок: открывается то, что видно под пальцем
     const name = RomeMap.chipAt(map, pt); if (name) return openZone(name);
-    const stop = RomeMap.stopAt(map, pt); if (stop) return openSpot({ ll: stop.ll, title: stop.name, sub: stop.sub });
+    const stop = RomeMap.stopAt(map, pt); if (stop) return openSpot({ ll: stop.ll, title: stop.name, sub: stop.sub, stop });
     const ll = e.lngLat.toArray(); if (forced) return openSpot({ ll });
     // Пустое место. Два касания подряд – это приближение двойным нажатием, тогда ничего не выбираем
     const now = Date.now(), twice = lastTap && now - lastTap.t < 330 && Math.hypot(pt.x - lastTap.x, pt.y - lastTap.y) < 40; lastTap = { t: now, x: pt.x, y: pt.y };

@@ -29,7 +29,7 @@
 <div id="search" class="search">
   <form id="search-form" class="search-bar" role="search" action="#">
     <span class="ic" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m12.8 12.8 4.2 4.2"/></svg></span>
-    <input id="q" type="search" inputmode="search" enterkeyhint="search" placeholder="Адрес, район или место" aria-label="Найти адрес, район, станцию или свою метку" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="results">
+    <input id="q" type="search" inputmode="search" enterkeyhint="search" placeholder="Адрес, автобус или место" aria-label="Найти адрес, номер автобуса, остановку, район или свою метку" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="results">
     <button id="q-x" type="button" class="search-x" aria-label="Стереть" hidden><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
   </form>
   <div id="results" class="results" role="listbox" aria-label="Найденное" hidden></div>
@@ -74,6 +74,7 @@
 <script defer src="vendor/maplibre-gl.js"></script>
 <script defer src="data/transit.js"></script>
 <script defer src="map_base.js"></script>
+<script defer src="arrivals.js"></script>
 <script defer src="addresses.js"></script>
 <script defer src="hint.js"></script>
 <script defer src="sync.js"></script>

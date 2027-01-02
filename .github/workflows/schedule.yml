@@ -1,0 +1,34 @@
+# Расписание транспорта: дважды в сутки собирает файлы из открытых данных Рима и кладёт их в ветку schedule одним коммитом, без истории.
+# Сорвалось – остаются прежние файлы, их хватает ещё на несколько дней.
+name: schedule
+on:
+  schedule:
+    - cron: '20 1 * * *'
+    - cron: '40 7 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency: schedule
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -I tools/make_schedule.py "$RUNNER_TEMP/schedule"
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/schedule"
+          git init -q -b schedule
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "Timetable $(date -u +%F)"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" schedule
+      - name: Keep the timer on # GitHub выключает расписание запусков, если в хранилище 60 дней тихо
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/schedule.yml/enable"

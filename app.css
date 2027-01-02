@@ -216,3 +216,15 @@ p.sync-state{margin:10px 0 0;font-size:15px;line-height:1.35;color:var(--mute)}
   .fab:hover{background:#f2f8fc}.res-main:hover{background:#f2f8fc}.row:hover{background:#f6f6f3}.act:hover{background:#d3e6f4}.act.main:hover{background:var(--blue-d)}.tool:hover{background:#d3e6f4}.tool.main:hover{background:var(--blue-d)}.sheet-x:hover{background:#e2e2dd}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* транспорт: табло остановки и номер маршрута (arrivals.js) */
+.tr-line{flex:none;display:inline-grid;place-items:center;min-width:42px;height:26px;padding:0 7px;border-radius:6px;color:#fff;font-size:15px;font-weight:600;line-height:1}
+.tr-board{margin:10px 0 12px;border-top:1px solid var(--line)}
+.tr-row{display:flex;align-items:center;gap:12px;width:100%;min-height:54px;padding:7px 2px;border-bottom:1px solid var(--line);text-align:left}
+.tr-row:active{background:#f6f6f3}
+.tr-to{flex:1;min-width:0;font-size:15px;line-height:1.25;overflow-wrap:anywhere}
+.tr-at{flex:none;text-align:right;font-size:18px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
+.tr-at.live::before{content:"";display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:50%;background:#1a7f4b;vertical-align:1px}
+.tr-at small{display:block;margin-top:1px;font-size:13px;font-weight:400;color:var(--mute)}
+.tr-note{margin-top:8px;font-size:14px;line-height:1.35;color:var(--mute)}
+.res-ic .tr-line{min-width:38px;font-size:14px;padding:0 4px}
